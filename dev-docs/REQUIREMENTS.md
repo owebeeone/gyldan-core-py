@@ -186,14 +186,15 @@ undoing what is built first.
 
 Decisions that go with them, to be made then:
 
-- **Calls to add now.** The object layer already uses four calls that are
+- **Calls to add now.** The object layer already uses five calls that are
   not in the interface above: the keys of a keyed property; whether a
-  concept is, or extends, another; every instance of a concept; and whether
-  a transaction is open. Without them the object layer cannot be written
+  concept is, or extends, another; every instance of a concept; the
+  instances of a concept for which a condition holds; and whether a
+  transaction is open. The fourth also needs a Python form for a condition
+  tree, which belongs in this interface. Without them the object layer cannot be written
   against this interface alone.
 - **Calls to add later, or not at all.** The C++ interface also has: removing
-  one entry of a keyed property; the definitions a concept inherits; finding
-  by a condition; whether a handle is fixed; and a keyed store property.
+  one entry of a keyed property; the definitions a concept inherits; whether a handle is fixed; and a keyed store property.
   Nothing written in Python uses them yet.
 - **PYC-10 and PYC-11 are requirements with no call yet** in the interface
   above.
