@@ -1,7 +1,8 @@
 # gyldan-core-py: requirements
 
-Status: 16 November 2026. Requirements, with the interface. Every proposed
-addition to the interface is listed under Deferred.
+Status: 16 November 2026. Requirements, with the interface. Required query
+support and outcome lookup include proposed spellings; other proposed
+additions remain listed under Deferred.
 
 ## Purpose
 
@@ -61,7 +62,22 @@ counterpart of [gyldan-core](../../gyldan-core/dev-docs/REQUIREMENTS.md).
   be installed alone.
 - **PYC-11.** How a database is opened, created and chosen from a folder that
   holds several is part of the interface, so that a caller is not written
-  against one implementation's opening call.
+  against one implementation's opening call. A folder can hold several
+  logical databases. A database's symbolic name is the filename stem of its
+  root-handle journal. Opening a folder without a selector opens its sole
+  database; none or several is a named refusal, never a choice of the first
+  entry found. An explicit selector can name the root journal by its filename
+  or stem. Listing gives callers those names and the corresponding database
+  UUIDs. Creating a database accepts its symbolic name. Its related files
+  use the same stem with distinguishing suffixes, as the catalogue defines;
+  headers and UUID relationships still determine membership. Duplicate root
+  journals claiming one database are a conflict, not separate choices.
+  Every folder open scans all files in that directory through its provider
+  to build the header catalogue and file UUID-to-handle/unit inventory,
+  including when an explicit selector is supplied. Opening cost is not
+  promised independent of directory size. This discovery scan is distinct
+  from journal replay or a full file-body audit. The exact Python calls
+  remain deferred as stated below.
 
 ### Values and keys
 
@@ -165,6 +181,17 @@ counterpart of [gyldan-core](../../gyldan-core/dev-docs/REQUIREMENTS.md).
 
 ### History and handles
 
+- **PYC-40.** Handle lineage uses a list of direct parent handle UUIDs
+  (CORE-144). A
+  root's list is empty; a child in the first build has exactly one parent,
+  in the same logical database, and cycles are illegal. A root handle may
+  use the logical database UUID as its own UUID. This direct-parent list
+  is distinct from the `Version` pairs for every layer from a handle to
+  the root (PYC-34). Existing child-creation and merge calls retain their
+  single-parent meaning. The list representation does not add public
+  support for multiple-parent handles; that is deferred and is separate
+  from concept inheritance. A multiple-parent list is unsupported in the
+  first build, never silently truncated to its first entry.
 - **PYC-26.** `previous` returns the instance as of the last earlier change
   that touched it, bound to a handle fixed at that change, or `None` if there
   is none. `record_at` is the instance through the handle fixed as `at`
@@ -183,8 +210,101 @@ counterpart of [gyldan-core](../../gyldan-core/dev-docs/REQUIREMENTS.md).
   parents', and what `previous` and `iterator_for` fix a handle at for a
   change in a parent's layer, follow open decision 1 of gyldan-core.
 
+### Queries and result metadata
+
+- **PYC-42.** The interface provides concept-instance listing, condition-tree
+  queries and the Python form of the condition tree now. These capabilities
+  are required for the object layer, not deferred query features; exact type
+  and method spellings remain proposed. The tree mirrors gyldan-core's
+  inspectable all-of, any-of and negation nodes and property look/test leaves
+  (CORE-41 and CORE-120). The provider evaluates it, never Python filtering.
+  Both listing and query results provide the instance UUID, actual concept
+  UUID, captured query-view identity and the schema/class metadata needed
+  to construct that concept's instances without further identification or
+  schema reads. The native wrapper exposes bound `ConceptInstance` objects
+  using those carried identities and metadata. It does not eagerly read
+  every property of each instance (CORE-19).
+
+  A cursor may share a finite, identity-keyed descriptor graph among results,
+  with metadata available before the corresponding result is exposed.
+  Recursive concept targets are links in that graph, not recursive loading
+  of target instance data. Query membership and captured metadata remain
+  stable for the run. The class-schema view/stamp is explicit and distinct
+  from the query's value view: inside a transaction, predicates see staged
+  values while class construction uses the starting committed schema
+  (PY-81 and PY-98). An uncommitted concept cannot be materialized as an
+  object (PY-86): the result explicitly reports unavailable class metadata
+  for that case rather than dropping the match or reading another view.
+
+  Results stay bound to the requesting handle. The object layer uses that
+  handle's existing canonical object registry, not sibling query handles or
+  classes; it never rebinds an existing object permanently to a query run.
+  Subsequent object reads follow the owning handle's existing live, fixed
+  or transaction rules (PY-79 and PY-80). The provider's result metadata
+  removes follow-up identification/schema reads without altering those
+  object lifetime rules. Results preserve provider order and include each
+  visible instance of the concept or a derived concept once (CORE-40).
+
+### Commit outcome lookup
+
+- **PYC-37.** A storage answers the outcome of one transaction attempt by
+  the UUID of its handle and the UUID of the transaction, both as text
+  (CORE-140 through CORE-142). A handle has at most one transaction open;
+  its attempt is recorded in that handle's own journal. After an uncertain
+  commit, the caller opens a fresh storage at the same database location
+  and asks about those identities. A copied folder with matching stored
+  UUIDs is not a substitute for that location. The answer is `committed`,
+  `not_committed` or `unknown`.
+  A committed answer carries the handle-local change number when the
+  operation has one; an unnumbered lifecycle operation can be committed
+  without one. The other answers carry no change number. `not_committed`
+  requires sufficient evidence; a partial scan, damage or an unfinished
+  attempt that may still commit gives `unknown`, not an invented absence.
+  Provider I/O failures retain their normal error reporting. A successful
+  no-change transaction is recorded as a rollback (CORE-78), so its journal
+  outcome is `not_committed` despite the successful no-change API return.
+  Reopening alone need not settle the outcome, and lookup does not retry the
+  attempt or commit or roll back anything.
+- **PYC-38.** A retry is a new transaction attempt with a fresh transaction
+  UUID. It can receive the same handle-local change number only when the
+  original attempt is established as not committed and no intervening
+  numbered change on that handle has consumed the number. A lifecycle or
+  no-change operation that takes no number does not consume it. A change
+  number never identifies the uncertain attempt, and the wrapper never
+  retries automatically.
+- **PYC-39.** A commit I/O failure, including an unknown commit outcome,
+  makes the failed storage session and its existing API objects stale, not
+  implicitly closed or discarded (CORE-143). Existing handles and instances,
+  including concept instances exposed by the C++ provider, remain readable
+  through the retained base view and local changes, including creations and
+  removals. This includes previously unread properties, collections and
+  references, not just warmed caches. Their retained values do not prove
+  that the attempt committed. Mutation, starting or completing a transaction,
+  opening another handle or fixed view and reopening through the failed
+  session are refused with a named state reason,
+  proposed as `stale_after_io_failure`. A fresh storage may open the same
+  location for recovery and lookup, but never makes old objects writable
+  again or silently rebinds them. Writer cleanup releases writable
+  capabilities without losing retained read ownership or blocking fresh
+  recovery. Explicit close remains a separate operation with its existing
+  contract. This rule concerns commit I/O failure, not an arbitrary read
+  I/O error.
+
 ### Errors
 
+- **PYC-41.** While a unit is being rebuilt, its affected current state is
+  unavailable for normal reads and new transactions until rebuilding has
+  completed and the final handle-local change number is known and published
+  (CORE-145). A read that already captured a complete immutable view may
+  finish using that view.
+  A folder provider's refusal crosses this interface as `DatabaseRefused`,
+  with the proposed reason `rebuilding`. Read-only availability checks take
+  no locks; the provider excludes rebuild while healthy writable opens
+  remain. No opening call returns a usable handle onto a partially rebuilt
+  state. A fresh open may be refused and retried later. Previously retained
+  stale views (PYC-39) remain readable as their captured state, not as the
+  current state being rebuilt. The Python interface preserves this provider
+  contract without implementing its own rebuild or locking protocol.
 - **PYC-29.** There are six error classes, each with a named reason: not
   there, which extends `KeyError`; not acceptable, which extends
   `ValueError`; not allowed in the present state, which extends
@@ -200,6 +320,10 @@ counterpart of [gyldan-core](../../gyldan-core/dev-docs/REQUIREMENTS.md).
   refused because the database has to be opened again, as after its files
   were replaced, with the reason the implementation that opens it names. A
   failure of the operating system is Python's own `OSError`.
+  Commit outcome unknown also carries the handle UUID and transaction UUID
+  for the attempt, preserving gyldan-core's identities without substituting
+  a handle label or a possible change number (PYC-37). An unavailable state
+  during rebuild uses the refusal of PYC-41, including on a later read.
 
 ## Interface
 
@@ -248,6 +372,16 @@ class LayerChange:                        # PYC-36: one change, by its handle an
 class Version:                            # PYC-34
     layers: tuple[LayerChange, ...]       # from the handle to the root
 
+class TransactionStatus(Enum):            # PYC-37; spelling proposed
+    COMMITTED = "committed"
+    NOT_COMMITTED = "not_committed"
+    UNKNOWN = "unknown"
+
+@dataclass(frozen=True)
+class TransactionOutcome:
+    status: TransactionStatus
+    change_number: int | None             # handle-local; None for unnumbered commits or non-committed results
+
 ROOT_CONCEPT_ID = "92bf4a45-2d96-5038-868e-e92ccefc6052"            # PYC-18
 ROOT_CONCEPT_NAME = "concept"
 ROOT_PROPERTY_CONCEPT_ID = "0a99b202-ba30-5448-937c-34fd2983fb63"   # PYC-18
@@ -259,7 +393,9 @@ class NotThere(KeyError): ...             # something asked for is not there
 class NotAcceptable(ValueError): ...      # a value given is not acceptable
 class NotAllowed(RuntimeError): ...       # the call is not allowed in the present state
 class WriterBusy(RuntimeError): ...       # another writer holds the handle's lock
-class CommitOutcomeUnknown(OSError): ...  # the storage refuses changes until it is opened again
+class CommitOutcomeUnknown(OSError):      # failed session stays stale; recovery uses a fresh storage
+    handle_uuid: str
+    transaction_uuid: str
 class DatabaseRefused(RuntimeError): ...  # a database cannot be made or opened as asked, or has to be opened again
 
 
@@ -295,6 +431,18 @@ class ConceptInstance(ABC):
     def remove_property(self, property_name: str) -> None: ...
 
 
+class Condition:                         # PYC-42; exact Python shape proposed
+    # Immutable, inspectable equivalent of core's Condition/Look/Test values.
+    ...
+
+
+class QueryCursor(ABC):                  # PYC-42; exact metadata accessors proposed
+    # Owns stable query-view identity and complete per-concept descriptors.
+    # Each descriptor carries its separate class-schema view/stamp.
+    def __iter__(self) -> Iterator[ConceptInstance]: ...
+    def metadata(self, instance: ConceptInstance): ...
+
+
 class Handle(ABC):
     def get_id(self) -> str: ...
     def get_version(self) -> Version: ...  # PYC-34
@@ -304,6 +452,10 @@ class Handle(ABC):
     def get_instance(self, instance_id: str) -> ConceptInstance: ...
     def get_concept(self, concept_name: str) -> ConceptInstance: ...
     def get_concept_instance(self, concept_name: str, instance_id: str) -> ConceptInstance: ...
+
+    # Required query support; exact spellings proposed (PYC-42)
+    def instances_of(self, concept_id: str) -> QueryCursor: ...
+    def find(self, concept_id: str, condition: Condition) -> QueryCursor: ...
 
     # Store properties
     def get_store_property(self, property_name: str) -> PropertyValue: ...
@@ -331,6 +483,8 @@ class Handle(ABC):
 
 class StorageIf(ABC):
     def get_handle(self, key: str) -> Handle: ...
+    def transaction_outcome(self, handle_uuid: str,
+                            transaction_uuid: str) -> TransactionOutcome: ...  # PYC-37; spelling proposed
 ```
 
 The Python value of each property type (PYC-20):
@@ -351,12 +505,15 @@ are calls of gyldan-core's `Handle` unless marked.
 | Call | In gyldan-core's terms |
 | --- | --- |
 | `StorageIf.get_handle` | `Storage::get_handle` |
+| `StorageIf.transaction_outcome` | `Storage::transaction_outcome`, using the handle and transaction UUIDs; preserve status and optional local change number |
 | `Handle.get_id` | `label` |
 | `Handle.get_version` | `version` |
 | `Handle.close` | `close` |
 | `Handle.get_instance` | `concept_of`, to see that the handle can see the instance; the result is bound to the handle |
 | `Handle.get_concept` | `find_concept` |
 | `Handle.get_concept_instance` | `find_concept` and `concept_of`, compared |
+| `Handle.instances_of`, `find` | The corresponding core query/list call; preserve carried instance/concept identities, captured query view and class-schema metadata without follow-up identification or schema reads (PYC-42) |
+| `QueryCursor` iteration and metadata | The provider's query result and descriptor graph; bind instances to the requesting handle and preserve provider order |
 | `Handle.get_store_property` | `try_get_store` with no key; the not-there error if there is none |
 | `Handle.get_keyed_property` | `try_get_store` with the key; the not-there error if there is none |
 | `Handle.set_store_property` | `set_store` with no key |
@@ -394,9 +551,58 @@ are calls of gyldan-core's `Handle` unless marked.
 - The error classes: each is caught by the Python exception it extends
   (PYC-29).
 - `Version` and `LayerChange`: equality and hashing by their pairs (PYC-34).
+- Commit-outcome values and error identities: preserve all three statuses,
+  optional handle-local change numbers and both UUIDs (PYC-29, PYC-37).
+- Separate opening tests for a folder-capable provider cover creation under
+  a symbolic name and listing names with database UUIDs; opening with zero,
+  one or several logical
+  databases; explicit stem and root-journal filename selection; and duplicate
+  root-journal refusal. Child journals and segment files do not increase the
+  count of selectable databases. These cases do not require a memory-only
+  provider to implement folders (PYC-11).
 
 The conformance suite covers at least:
 
+- PYC-37 and PYC-38: lookup by the error's handle/transaction UUIDs after
+  opening a fresh storage at the original location; numbered and unnumbered
+  committed operations; evidence-backed non-commit; unknown for insufficient evidence
+  or a still-live unfinished attempt. A lookup targets the requested handle,
+  not a global change number. A retry has a fresh transaction UUID; local
+  number reuse requires proven non-commit and no intervening numbered change
+  consuming it. A successful no-change operation has no committed journal
+  transaction. I/O errors are not silently converted to lookup answers.
+- PYC-39: after commit I/O failure, retained objects read local changes and
+  previously unread scalar, collection, reference and schema values, including
+  after fresh-session recovery and subsequent allocation. Mutation, starting
+  or completing a transaction, new handles/fixed views and failed-session
+  reopen are refused by the stale-state reason. Opening a fresh storage and
+  resolving the outcome never rebinds or restores writability to the old
+  objects. Explicit close is tested separately from entering stale state.
+- PYC-40, with provider lineage fixtures: an empty direct-parent list for a
+  root and one parent for a child;
+  parent identity is in the same logical database, cycles are refused, and
+  the root may share the database UUID. Preserve the distinction between
+  direct parents and the complete ancestor `Version`; multiple-parent
+  input is unsupported, never truncated, and no creation or merge API for
+  it is implied.
+- PYC-41, with a folder provider: while a rebuild is paused, affected current
+  reads, new transactions and fresh opens needing that state refuse with
+  `DatabaseRefused` and reason `rebuilding`. A read already holding a complete
+  view may finish. After completed publication new reads expose the final
+  handle-local change. Previously retained stale reads keep their old values.
+  Verify provider read-only checks take no locks and healthy writable opens
+  exclude rebuild; the wrapper adds no locks of its own.
+- PYC-42: listing and queries return each matching actual-concept instance
+  with the complete metadata needed for first materialization, including a
+  cold derived concept, inherited definitions and recursive target schemas.
+  Count no follow-up identification or schema reads and no eager reads of
+  all instance properties. Compare condition results with core semantics,
+  preserve provider order, and verify stable run membership/metadata while
+  later writes occur. Inside a transaction, predicates see pending values
+  while classes use starting committed schema; uncommitted concepts refuse
+  object materialization. Canonical lookup/query/reference object identity
+  remains the object layer's guarantee. PYC-32's long random-query extension
+  remains separately deferred.
 - The built-in concepts under their ids, in two databases (PYC-18).
 - Values: each property type with the Python types it takes and returns, and
   each refusal (PYC-19, PYC-20).
@@ -434,24 +640,32 @@ undoing what is built first.
 - **The additions to this interface** are settled when work on the Python
   repositories starts, not before. Until then the interface is as written
   above. PYC-10 and PYC-11 stand as requirements; the calls that meet them
-  are chosen then.
+  are chosen then. The transaction-outcome lookup of PYC-37 and its error
+  identities, and query/list/condition/result support of PYC-42, are required
+  now; only their exact Python spellings are proposed.
 - **The random run's queries:** PYC-32.
+- **Multiple-parent handle inheritance.** PYC-40's parent UUID list reserves
+  the representation; first-build creation and merge APIs remain
+  single-parent. This deferral does not govern concept inheritance.
 
 Decisions that go with them, to be made then:
 
-- **Calls to add.** The object layer of gyldan-python needs eight calls that
+- **Calls to add.** The object layer of gyldan-python needs six further calls that
   are not in the interface above: the keys of a keyed property; whether a
-  concept is, or extends, another; every instance of a concept; the
-  instances of a concept for which a condition holds; whether a transaction
+  concept is, or extends, another; whether a transaction
   is open; removing one entry of a keyed property; which database a handle
   belongs to, so that two handles can be asked whether they share one; and a
   read that gives a value together with its definition's `required` and
-  `default`, in one state. The fourth also needs a Python form for a
-  condition tree, which belongs in this interface. Without them the object
+  `default`, in one state. Query/list calls and the condition tree are
+  required by PYC-42 above. Without the remaining additions the object
   layer cannot be written against this interface alone: it shortens a list
   and drops a map entry by removing one entry, it checks that a reference
   stays within one database, and it reads a value and its default in one
   read.
+  The database-membership call must distinguish runtime database instances:
+  an ordinary folder copy retains stored UUIDs and is still a different
+  instance. Matching persisted UUIDs alone cannot establish membership in
+  the same runtime database. Its identity representation remains undecided.
 - **How a removal names the entry:** a key argument on `remove_property`, or
   another form.
 - **Calls the conformance suite will use.** Three more calls of the C++
@@ -461,11 +675,10 @@ Decisions that go with them, to be made then:
   Each is added with the cases that use it (PYC-7).
 - **Needs with no call yet.** A layer above also needs: the properties a
   given change touched; the latest change to one property, which a caller
-  can find only as the last handle `iterator_for` yields; the outcome of a
-  transaction, by its identity, after a commit whose outcome is not known; a
-  statement of which calls may be made from several threads; and a statement
+  can find only as the last handle `iterator_for` yields; a statement of
+  which calls may be made from several threads; and a statement
   of what a handle or an instance that is kept does after its handle is
-  closed. The first and third, and the threads, are open decisions of
+  closed. The first, and the threads, are open decisions of
   gyldan-core, and are settled there first.
 - **PYC-10 and PYC-11 are requirements with no call yet** in the interface
   above. Database refused (PYC-29) is the error of the calls that PYC-11
