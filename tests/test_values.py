@@ -1,0 +1,100 @@
+import struct
+from uuid import UUID
+
+import pytest
+from gyldan_core import (
+    CommitOutcomeUnknown,
+    DatabaseRefused,
+    LayerChange,
+    NotAcceptable,
+    NotAllowed,
+    NotThere,
+    PropertyKey,
+    TransactionOutcome,
+    TransactionStatus,
+    Version,
+    WriterBusy,
+)
+from gyldan_core import (
+    PropertyType as T,
+)
+from gyldan_core import (
+    PropertyValue as V,
+)
+
+ID = str(UUID(int=1))
+
+
+def test_values_have_typed_content_identity():
+    values = (
+        V(1, T.NUMBER),
+        V(1.0, T.NUMBER),
+        V(1, T.BIGINT),
+        V(True, T.BOOLEAN),
+        V(None, T.NULL),
+        V(None, T.CONCEPT_INSTANCE),
+        V(0.0, T.NUMBER),
+        V(-0.0, T.NUMBER),
+    )
+    assert len(set(values)) == len(values)
+    nan = struct.unpack(">d", bytes.fromhex("7ff8000000000001"))[0]
+    other = struct.unpack(">d", bytes.fromhex("7ff8000000000002"))[0]
+    assert V(nan, T.NUMBER) == V(nan, T.NUMBER)
+    assert V(nan, T.NUMBER) != V(other, T.NUMBER)
+    assert hash(V(nan, T.NUMBER)) == hash(V(nan, T.NUMBER))
+
+
+@pytest.mark.parametrize(
+    "value,kind",
+    [
+        (True, T.NUMBER),
+        (1 << 63, T.NUMBER),
+        (1, T.BOOLEAN),
+        ([], T.STRING),
+        ({}, T.UNKNOWN),
+        (1, T.NULL),
+        (False, T.BIGINT),
+        ("bad", T.CONCEPT_INSTANCE),
+    ],
+)
+def test_invalid_values(value, kind):
+    with pytest.raises(NotAcceptable):
+        V(value, kind)
+
+
+def test_key_identity():
+    assert len({PropertyKey(ID, "a", x) for x in (True, 1, 1.0, "1", None)}) == 5
+    assert PropertyKey(ID, "a", -0.0) == PropertyKey(ID, "a", 0.0)
+    for key in (float("nan"), (), b"bytes"):
+        with pytest.raises(NotAcceptable):
+            PropertyKey(ID, "a", key)
+    with pytest.raises(NotAcceptable):
+        PropertyKey(ID, "\ud800", None)
+
+
+@pytest.mark.parametrize(
+    "error,base",
+    [
+        (NotThere, KeyError),
+        (NotAcceptable, ValueError),
+        (NotAllowed, RuntimeError),
+        (WriterBusy, RuntimeError),
+        (DatabaseRefused, RuntimeError),
+    ],
+)
+def test_error_catch_contract(error, base):
+    instance = error("named_reason")
+    assert isinstance(instance, base)
+    assert instance.reason == "named_reason"
+
+
+def test_outcomes_versions_and_unknown_error():
+    pair = LayerChange(ID, 3)
+    assert Version((pair,)) == Version((LayerChange(ID, 3),))
+    assert hash(Version((pair,))) == hash(Version((pair,)))
+    error = CommitOutcomeUnknown("uncertain", ID, str(UUID(int=2)))
+    assert isinstance(error, OSError)
+    assert error.handle_uuid == ID
+    assert error.transaction_uuid == str(UUID(int=2))
+    with pytest.raises(NotAcceptable):
+        TransactionOutcome(TransactionStatus.UNKNOWN, 3)

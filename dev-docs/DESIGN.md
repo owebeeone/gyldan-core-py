@@ -1,9 +1,9 @@
 # gyldan-core-py design
 
-Status: 16 November 2026. Reconciled against the current requirements.
-This is a documentation design; no implementation or runtime validation is
-claimed. Deferred interfaces and unresolved requirement boundaries are named
-below rather than treated as implemented contracts.
+Status: 17 November 2026. The first Python contract and conformance package
+is implemented; see [implementation notes](IMPLEMENTATION.md). This design
+retains the deferred interfaces and unresolved requirement boundaries below;
+the delivered first version does not claim complete provider acceptance.
 
 ## Responsibility, scope and authority
 
