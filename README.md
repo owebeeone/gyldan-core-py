@@ -1,5 +1,12 @@
 # gyldan-core-py
 
+Providers can expose the optional `LoggingControl` capability through
+`StorageIf.logging_control()`. Its default is `None`, preserving providers that
+have no native diagnostic output. The capability defines enable, directory
+selection, threshold changes, disable and terminal shutdown; implementation,
+environment policy and exit cleanup stay in the selected Python plugin.
+It does not load a backend or create a Python logging thread.
+
 Pure Python 3.12+ model interfaces, immutable values, named errors and reusable
 provider conformance tests. Runtime dependencies: the standard library only.
 This package contains no database implementation.

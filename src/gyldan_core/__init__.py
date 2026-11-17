@@ -8,6 +8,7 @@ from .catalog import (
     validate_database_name,
 )
 from .conditions import Bound, Condition, ConditionKind, Look, LookKind, Test, TestKind
+from .logging import LoggingControl
 from .errors import (
     CommitOutcomeUnknown,
     DatabaseRefused,
@@ -74,6 +75,7 @@ __all__ = [
     "LayerChange",
     "Look",
     "LookKind",
+    "LoggingControl",
     "NotAcceptable",
     "NotAllowed",
     "NotThere",

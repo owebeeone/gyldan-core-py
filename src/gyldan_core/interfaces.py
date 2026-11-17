@@ -262,6 +262,10 @@ class Handle(ABC):
 
 
 class StorageIf(ABC):
+    def logging_control(self):
+        """Optional LoggingControl, or None for providers without native logging."""
+        return None
+
     @abstractmethod
     def database_id(self) -> str: ...
     @abstractmethod
