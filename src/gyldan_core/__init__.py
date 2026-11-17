@@ -14,6 +14,7 @@ from .errors import (
     NotAcceptable,
     NotAllowed,
     NotThere,
+    StagingIOError,
     WriterBusy,
 )
 from .interfaces import (
@@ -86,6 +87,7 @@ __all__ = [
     "QueryMetadata",
     "QueryView",
     "StorageIf",
+    "StagingIOError",
     "Test",
     "TestKind",
     "TransactionOutcome",
