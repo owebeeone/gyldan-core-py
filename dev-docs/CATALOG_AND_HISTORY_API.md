@@ -161,3 +161,21 @@ all later state access. These are distinct operations.
 The C++ Core contract remains a semantic reference. Adoption of these new
 Python-facing policies by native providers requires corresponding implementation
 and conformance runs; this addition does not claim those are complete.
+
+## Proven staging rollback errors
+
+`StagingIOError(cause: OSError, handle_uuid: str, transaction_uuid: str)` is an
+`OSError` with fixed `phase="staging"`, `known_noncommit=True` and
+`reason="staging_io_failure"`. `cause` and exception chaining preserve the
+original error; errno, strerror, filename/filename2 and available winerror are
+retained. The identities name the affected handle and failed attempt. Native
+bindings map Engine's `attempt_uuid()` to Python's `transaction_uuid`.
+
+Use this type only for a staging I/O failure whose noncommit is established;
+Engine's predicate is staging phase, I/O failure and refused durability.
+Commit-write/sync failures, unknown outcomes and unrelated reads do not map to
+it. Before raising, the provider restores the entire pinned transaction-start
+view. Ending an explicit failed attempt reports the cause again and ends it;
+the next transaction can use the same still-open session after internal writer
+recovery. This type is a notification, not a request for the wrapper to repair
+journal files or reconstruct the native view. See PYC-45 and CORE-149.

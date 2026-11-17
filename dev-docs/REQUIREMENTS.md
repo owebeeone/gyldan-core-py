@@ -290,6 +290,18 @@ counterpart of [gyldan-core](../../gyldan-core/dev-docs/REQUIREMENTS.md).
   recovery. Explicit close remains a separate operation with its existing
   contract. This rule concerns commit I/O failure, not an arbitrary read
   I/O error.
+- **PYC-45.** A proven noncommitted staging append failure follows CORE-149:
+  the provider restores the failed transaction's pinned start view and raises
+  `StagingIOError`, preserving the original I/O cause and handle/transaction
+  UUIDs. Existing live instances remain usable, pending-only creations become
+  nonexistent, and captured immutable views keep their capture contracts.
+  A failed explicit transaction stays open but accepts no further mutation;
+  commit/rollback reports the cause again, consumes its end notification and
+  ends it. A new transaction uses the same open session and existing objects
+  after internal writer recovery. Other handles remain independent. An implicit
+  attempt, including a failed begin before context entry, leaves no phantom
+  caller transaction. Bindings distinguish this transition by type/attributes,
+  never by error text or by treating every `OSError` as a staging failure.
 
 ### Errors
 

@@ -10,6 +10,7 @@ from gyldan_core import (
     NotAllowed,
     NotThere,
     PropertyKey,
+    StagingIOError,
     TransactionOutcome,
     TransactionStatus,
     Version,
@@ -98,3 +99,25 @@ def test_outcomes_versions_and_unknown_error():
     assert error.transaction_uuid == str(UUID(int=2))
     with pytest.raises(NotAcceptable):
         TransactionOutcome(TransactionStatus.UNKNOWN, 3)
+
+
+@pytest.mark.parametrize(
+    "cause", [OSError(28, "append failed", "journal"), OSError("append failed")]
+)
+def test_staging_failure_preserves_io_cause_and_distinguishes_proven_noncommit(cause):
+    error = StagingIOError(cause, ID, str(UUID(int=2)))
+    assert isinstance(error, OSError) and not isinstance(error, CommitOutcomeUnknown)
+    assert error.phase == "staging" and error.known_noncommit
+    assert error.reason == "staging_io_failure"
+    assert error.handle_uuid == ID and error.transaction_uuid == str(UUID(int=2))
+    assert error.cause is cause and error.__cause__ is cause
+    assert (error.errno, error.strerror, error.filename) == (
+        cause.errno,
+        cause.strerror,
+        cause.filename,
+    )
+
+
+def test_staging_failure_requires_an_io_cause():
+    with pytest.raises(TypeError):
+        StagingIOError(ValueError("validation"), ID, str(UUID(int=2)))
