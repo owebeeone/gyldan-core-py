@@ -2,8 +2,8 @@
 
 Status: 17 November 2026. The first Python contract and conformance package
 is implemented; see [implementation notes](IMPLEMENTATION.md). This design
-retains the deferred interfaces and unresolved requirement boundaries below;
-the delivered first version does not claim complete provider acceptance.
+includes the promoted catalogue, explicit history and multiple-parent contract;
+native-provider acceptance remains separate from the pure Python implementation.
 
 ## Current object API addendum
 
@@ -12,8 +12,10 @@ public calls and the resolution of the scalar/cache/reference seams are in
 [OBJECT_LAYER_API.md](OBJECT_LAYER_API.md). That addendum supersedes this design's
 earlier statements that keys, removal, membership, state, combined reading,
 snapshots and description accessors are still waiting for a public interface.
-Folder providers, native implementation, cross-layer history and unrelated
-open policy decisions remain separate.
+The follow-up [catalogue and history addendum](CATALOG_AND_HISTORY_API.md)
+settles folder calls, per-layer history, ordered parents, derived lookup and
+the random Query extension. It supersedes the earlier deferrals below. Native
+filesystem implementation and provider acceptance remain separate.
 
 ## Responsibility, scope and authority
 
@@ -40,8 +42,8 @@ and `LayerChange`. `HandleId` remains present while its retention is undecided.
 Preserve existing names; PYC-43 explicitly authorizes the added abstract
 methods for the object layer, rather than inferring them from a design sketch. PYC-37's outcome lookup and
 PYC-42's query/list/condition/result support are required now, with exact
-spellings proposed; other additions remain subject to
-[Deferred](REQUIREMENTS.md#deferred).
+spellings implemented. The catalogue/history addendum supplies the additional
+current calls without adding runtime dependencies.
 
 ## Package organization
 
@@ -139,15 +141,15 @@ inventing compound core methods (PYC-3):
 | `Handle.get_id`, `get_version`, `close` | `label`, `version`, `close`, respectively. |
 | `get_instance` | `concept_of` checks visibility; return an instance bound to the requested handle. |
 | `get_concept` | `find_concept`. |
-| `get_concept_instance` | `find_concept` plus `concept_of`, compared; acceptance of a derived concept remains open decision 1 here. |
+| `get_concept_instance` | `find_concept` plus `concept_of`, compared; exact by default; `include_derived=True` checks ancestry. |
 | `instances_of`, `find`, QueryCursor | Provider list/query with bound ConceptInstance results and carried actual-concept/query-view/schema metadata; no follow-up identification or schema reads (PYC-42). |
 | `get_store_property`, handle `get_keyed_property` | `try_get_store`, with no key or the supplied key; absence raises `NotThere`. |
-| `set_store_property` | `set_store` with no key. Keyed store writes remain a deferred conformance addition. |
+| `set_store_property` | `set_store` with no key. `set_keyed_store_property` supplies the keyed form. |
 | `start_transaction`, `commit`, `rollback` | The corresponding core calls; transaction start returns the same handle object. |
 | `at`, `record_at` | Core `at` accepts a Version or handle-local change; `record_at` obtains the instance through that fixed handle. |
-| `last_change_number`, `previous` | `last_change` returns LayerChange; previous combines last-change, change-before and the selected historical view. Cross-layer ordering/view selection remains a core open decision. |
+| `last_change_number`, `previous` | `last_change` returns LayerChange; previous combines last-change, change-before and the selected historical view. The caller selects one layer explicitly; no cross-layer ordering is invented. |
 | `iterator` | Yield this handle, then its descendants depth-first in child creation order. This is not a history iterator. |
-| `iterator_for` | `changes_touching`, then the appropriate fixed handle for each change; each layer's numbers ascend. Cross-layer ordering is not settled here. |
+| `iterator_for` | `changes_touching`, then the appropriate fixed handle for each change; each layer's numbers ascend. An explicit `layer_uuid` selects its fixed handles and recorded bases. |
 | `create_handle` | Core child creation with the supplied COW/overlay mode. |
 | `merge`, `merge_to_parent` | `merge_all_to_parent`, or `merge_to_parent`; `AllKeysEnum.ALL` selects the former. Return the parent's local number. |
 | Instance `get_handle`, `get_instance_id` | The existing bound handle and the UUID by which the instance was obtained. |
@@ -205,27 +207,27 @@ returns the existing LayerChange type, including an ancestor handle UUID when
 needed; do not replace it with a scalar or a new HistoryPosition API
 (PYC-26, PYC-27, PYC-35, PYC-36).
 
-The order of history events across layers, and the complete view denoted by a
-parent-layer event, remain core open decision 1. PYC-28 fixes depth-first
-handle-tree iteration and ascending order within each layer's property history;
-it does not choose ancestor-first history or compare unrelated counters.
-Conformance cases for unresolved cross-layer ordering are added when that
-choice is made rather than selecting a policy in this repository.
+History calls select exactly one layer with `layer_uuid`, defaulting to the
+receiver's own layer. `previous` is the penultimate touch there and returns an
+instance bound to that layer's fixed publication and recorded ancestry.
+`history`, `last_property_change` and `changed_properties` expose the same
+committed event records. Fixed readers bound every lookup by their captured
+coordinates. No API compares parent and child local counters.
 
-Direct-parent metadata is a list of handle UUIDs: empty at a root, one entry
-at a first-build child. Parents are in the same logical database and cycles
-are illegal. A root handle may use the database UUID. This metadata is not a
-Version vector or a list of file UUIDs. Multiple-parent handle inheritance is
-deferred; unsupported lists are refused, never truncated. Existing create and
-merge APIs remain single-parent, independently of concept multiple inheritance
-(PYC-40).
+Direct parents are ordered UUIDs, empty at a root. `create_handle(mode,
+parents=...)` prepends the receiver to additional parents; all must be distinct,
+live, writable, outside transactions and in one runtime database. Resolution
+uses each parent's whole visible view in order, retaining tombstones. A shared
+ancestor has one coordinate in Version; incompatible frozen publications are
+refused as `inconsistent_parent_versions`. With multiple parents, merge must
+name its direct destination explicitly. Handle iteration deduplicates shared
+descendants. See the addendum for precise errors and fixed-view semantics.
 
 Transactions are per handle; separate handles can have open transactions
 concurrently. A fixed or closed handle cannot write. Closing a handle preserves
 reads but is refused while its transaction is open. A closed child or parent
-cannot merge (CORE-107). Whether a child can be created while its parent has a
-transaction is still core open decision 8; do not impose a storage-wide gate
-or settle that question in a wrapper.
+cannot merge (CORE-107). Child creation requires every direct parent to be outside a transaction;
+writer acquisition covers only those units, not the whole database.
 
 Storage close/fork/reopen details are provider contracts consumed here, with
 Python lifecycle guarantees described by PY-9/PY-10/PY-19/PY-50/PY-52. A closed
@@ -236,12 +238,11 @@ not a second fork detector or a `ClosedStorage` replacement exception.
 
 ## Opening and rebuilding
 
-PYC-11 requires common opening semantics, but the exact Python calls remain
-deferred. The native consumer's proposed routes are memory creation, named
-folder creation, folder opening with at most one of `name`, `root_journal` or
-`database_id`, and listing DatabaseInfo values. These belong to an opening
-provider, not the baseline model ABC. A memory-only provider need not implement
-a filesystem catalogue.
+PYC-11 is implemented by the folder-bound `DatabaseCatalog` ABC, immutable
+`DatabaseInfo`/`DatabaseProblem` and shared `select_database` helper. Construction
+binds the provider's location; applications call named create/list/open methods
+without depending on its concrete storage class. Test Py implements an in-memory
+catalogue. Native disk discovery remains a provider responsibility.
 
 The root-handle journal filename stem is the symbolic database name. A directory
 may hold several logical databases. With no selector, open exactly one or
@@ -250,7 +251,7 @@ root-journal filename and UUID selectors are distinct. Duplicate roots claiming
 one database conflict. Listing preserves names, root-journal filenames, UUIDs
 and provider problems, allowing unavailable symbolic fields for damaged sets.
 Creation forwards the stem; related filenames share it with catalogue-owned
-distinguishing suffixes. Exact extensions remain undecided and membership comes
+distinguishing suffixes. The root journal is `name.jrnl`, matching gyldan-catalog. Membership comes
 from header UUID relationships, not prefixes.
 
 Every folder open scans all files through the provider to build the header
@@ -392,60 +393,18 @@ sibling handles/classes or permanently rebind existing objects for each run;
 subsequent reads follow their owner's existing live/fixed/transaction rules.
 Stable cursor metadata does not promise permanently frozen returned objects.
 
-Six further object-layer additions remain under Deferred: keyed enumeration,
-concept ancestry testing, transaction-open inspection, keyed removal, runtime
-database membership, and value/required/default reading. Own-definition
-enumeration, fixed-handle inspection and keyed store writes join with the
-conformance cases that need them. PYC-10 and PYC-11 retain their requirements
-while exact call spellings are selected. The transaction-aware cache identity
-needed by PY-97 is another stated addition: the base Version does not name
-private edits. PYC-32's long random-query extension remains later work; focused
-query conformance is required with PYC-42.
+The implemented object-facing calls and one-read cold-reference/cache semantics
+are specified in [OBJECT_LAYER_API.md](OBJECT_LAYER_API.md). The later
+[CATALOG_AND_HISTORY_API.md](CATALOG_AND_HISTORY_API.md) supplies catalogue
+selection, raw absence defaults, keyed store writes, explicit history, ordered
+parents and derived lookup. These are current requirements with shared tests.
 
-Existing routes satisfy several needs without new core operations:
-
-- Core `reading` returns the scalar value, definition, required flag and
-  default in one state and one call. A default never requires a second read.
-- Core `create_instance` already accepts initial values atomically. The builder
-  uses that call once; it does not need a new savepoint API.
-- Definition creation/revision and attachment use the fixed set of core
-  operations in PYC-3, after validation; a new compound mutation API is not
-  a prerequisite merely to reduce those constant-sized sequences.
-- Once keyed enumeration is exposed, a collection can obtain keys and entries
-  through one fixed Version, or through its active transaction. PY-74 requires
-  one state; PY-24's one-read bound is for scalar attributes, so it does not
-  itself mandate a batched collection RPC. Concurrent use follows the still
-  open thread policy, not an assumed extra writer model.
-
-The following boundaries remain unproven by the supported interface and require
-coordination before claiming the corresponding Python guarantee:
-
-1. **Cold scalar references and PY-24.** `PropertyReading` contains a reference
-   UUID but not the actual target concept or its definitions. Resolving a target
-   whose class is uncached needs `concept_of` and definition reads. Thus one
-   scalar attribute access cannot yet be shown to satisfy the literal one-store-
-   read bound for that case. A deferred compound result could address it, but
-   its shape and provider changes are not approved by this design. PYC-42
-   supplies metadata for query/list results; it does not by itself enrich an
-   arbitrary scalar `PropertyReading` result.
-2. **Live value-cache validation.** PY-97 requires invalidation when the full
-   view changes. `get_version` followed by `reading` is two public store reads,
-   and `PropertyReading` does not return its captured Version. The one-read
-   accounting and a coherent value/version route need agreement; neither a
-   hidden metadata read nor a stale cache satisfies the requirement.
-3. **Native arbitrary-byte text.** ENG-114 preserves arbitrary native text
-   bytes, whereas PYC-20 exposes `str` and PYC-30 rejects unencodable property
-   names. A reversible conversion or named boundary refusal for native text
-   outside Python's chosen encoding domain is not specified. Do not silently
-   ban native bytes, invent bytes-valued Python properties or claim a complete
-   lossless mapping. Filesystem paths follow the separate PY-59 policy.
-
-These are specific API/representation boundaries, not a mandate for a particular
-batch schema or a reason to change dependencies before evaluating a supported
-route. The other open choices remain exactly those listed in the requirements:
-derived membership in `get_concept_instance`; history order/views; thread use;
-handle/instance behavior after handle close; direct UUID access and UUID-object
-forms; and retention of HandleId and iterator spellings.
+Native arbitrary-byte text remains a provider integration boundary: ENG-114
+preserves arbitrary native bytes while Python property text is `str`. A native
+adapter must choose a reversible conversion or a named boundary refusal and
+must not claim lossless arbitrary-byte mapping without evidence. Filesystem
+paths follow the separate PY-59 policy. Test Py has neither raw native bytes nor
+filesystem access, so its conformance does not settle that adapter boundary.
 
 ## Conformance and acceptance
 
@@ -460,9 +419,9 @@ tracks typed keys/values, staged and committed state, handle lineage and
 versions. Exercise transactions on several handles, both child modes at several
 depths, whole/selected merges, live/fixed reads and property history. Compare
 after each operation and report the seed and compact reproducing trace.
-Unsettled ordering cases are not arbitrarily assigned expected results.
-The long random run's query cases remain explicitly deferred under PYC-32;
-this does not defer the required Python query API or its focused tests.
+History checks are explicitly per layer. Two 700-operation Query traces add
+random trees after every operation, simultaneous transactions, full/selected
+merges, typed numeric/null/reference values, NaNs and retained fixed views.
 
 | Requirements | Required acceptance evidence |
 | --- | --- |
@@ -471,32 +430,28 @@ this does not defer the required Python query API or its focused tests.
 | PYC-4, PYC-18 | Exact core UUID fixtures in multiple databases, text IDs, labels distinguished from UUIDs and no reserved identity aliases. |
 | PYC-5, PYC-6, PYC-19, PYC-20 | Each accepted scalar/type pair and each refusal; arbitrary integer boundaries; no NUMBER narrowing; UNKNOWN/list/map value rejection; native float-bit preservation. |
 | PYC-16, PYC-17 | Mixed numeric key/value equality and hash tests, position/integer equivalence, very large keys, negative-zero key normalization, NaN/tuple refusals and CORE-54 ordering. |
-| PYC-7, PYC-8, PYC-32 | One provider registration, identical semantic cases, seeded multi-handle oracle; query extension only once its public calls are added. |
+| PYC-7, PYC-8, PYC-32 | One provider registration, identical semantic cases, seeded multi-handle oracle; random Query trees checked after each operation through live and fixed handles. |
 | PYC-9, PYC-29 | Exact six exception classes, builtin catch compatibility, named reasons, provider refusal and OS error separation; first-map and lazy-iterator I/O preserves diagnostics, never becomes absence or by itself makes the session stale. |
-| PYC-10 | Once its call is selected, ordinary absence returns a default without exceptions; present null and unrelated faults remain distinct. |
+| PYC-10 | `get_property_or` returns the caller default on raw absence; present null and unrelated faults remain distinct. |
 | PYC-11 | Folder provider tests named creation/listing/selectors, zero/one/many databases, duplicate roots, full-directory scan even with selection, and header-authoritative membership. |
 | PYC-14, PYC-15, PYC-25, PYC-30 | Single/keyed misses, required with default, absent definition, explicit-null/removed defaults, historical defaults and invalid property names. |
 | PYC-21, PYC-22, PYC-24 | New/own-revised/shared definitions; stable IDs; old-default removal before type change; inherited lookup; validation before writes and malformed attachments. |
 | PYC-23 | Builder name/value checks, single-call initial creation, no residue after refusal, one build only and no setters after build. |
-| PYC-26, PYC-27, PYC-28, PYC-31 | Bound-handle identity, earlier/equal fixed views and refusal bounds, absent earlier instance, depth-first children, within-layer history order and exact-concept lookup baseline. Keep open cross-layer/derived alternatives explicit. |
+| PYC-26, PYC-27, PYC-28, PYC-31 | Bound-handle identity, earlier/equal fixed views and refusal bounds, absent earlier instance, depth-first children, within-layer history order and exact-concept lookup baseline. Explicit layer selection and opt-in derived lookup are tested. |
 | PYC-33, PYC-34, PYC-35, PYC-36 | Independent parent/child counters, no-change commits, parent merge result, Version pair equality/hash, captured transaction base, full-version/scalar at and LayerChange ancestry identity. |
 | PYC-37, PYC-38 | Error UUIDs and fresh-location lookup; numbered/unnumbered/no-change outcomes; evidence-backed non-commit versus unknown; fresh retry UUID and conditional number reuse. |
 | PYC-39 | Local edits plus uncached reads retained across fresh recovery/allocation; stale mutation/start/complete/open refusals, no revival, separate explicit close. |
-| PYC-40 | Empty root and one-parent child metadata, same database/no cycles, root UUID permitted to equal database UUID, multiple-parent input refused without truncation. |
+| PYC-40 | Ordered parent metadata, same database/no cycles, explicit destination, first-parent precedence, incompatible frozen-base refusal and root UUID equal to database UUID. |
 | PYC-41 | Paused rebuild refuses affected new reads/transactions/opens, ready publication exposes final local change, already captured reads and stale snapshots survive; read-only checks take no locks and healthy writable opens exclude rebuild. |
 | PYC-42 | Cold actual/derived concept results construct without further identification/schema reads; graph handles inherited/recursive descriptors; no eager all-property loading; stable run metadata and provider order; transaction start-schema versus pending-value views; canonical owner object identity. |
 
 ## Implementation sequence and completion
 
-Implement the current value types, six errors and ABCs first, preserving names
-and their core mappings. Agree the additional signatures needed by the Python
-object/query layer, then implement those required capabilities and their focused
-cases on both providers. Author pure-value and error tests and bind the same
-semantic suite to test-py and the two native providers. Preserve genuinely
-later features such as the random query extension and multiple-parent handles;
-validate the exact
-cold-reference, cache-version and text boundaries above before claiming those
-Python requirements complete. This sequence authorizes no dependency changes.
+The pure Python package, catalogue contract, object-facing calls, explicit
+history, multiple parents and shared conformance tests are implemented. Test Py
+executes those suites; GCI tests all three installed Python packages together.
+Native memory/shared consumers must implement the added calls and provide real
+filesystem, durability, locking and recovery evidence for their own scope.
 
 Completion means all current requirements have implementation evidence, with
 explicitly deferred features still labelled as deferred. It is not achieved by

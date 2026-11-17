@@ -25,3 +25,10 @@ validation and unresolved contract boundaries.
 The shared Query vocabulary is in `gyldan_core.query`. See the
 [object-layer API](dev-docs/OBJECT_LAYER_API.md) for combined readings, tagged
 keys, snapshots, runtime membership and provider obligations.
+
+The [catalogue and history API](dev-docs/CATALOG_AND_HISTORY_API.md) defines
+folder-bound create/list/open, explicit per-layer history, ordered parents and
+explicit merge destinations. `LayerCases` and `QueryCases` use the same
+`storage_factory`; folder providers also run `CatalogCases` with a
+`catalog_factory`. Core Py implements the contract and selector logic, while
+Test Py supplies a file-free `MemoryCatalog` provider.

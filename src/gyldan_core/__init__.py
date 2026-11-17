@@ -1,5 +1,12 @@
 """Shared Python model types; importing this module never loads a backend."""
 
+from .catalog import (
+    DatabaseCatalog,
+    DatabaseInfo,
+    DatabaseProblem,
+    select_database,
+    validate_database_name,
+)
 from .conditions import Bound, Condition, ConditionKind, Look, LookKind, Test, TestKind
 from .errors import (
     CommitOutcomeUnknown,
@@ -54,7 +61,10 @@ __all__ = [
     "ConceptInstance",
     "Condition",
     "ConditionKind",
+    "DatabaseCatalog",
     "DatabaseIdentity",
+    "DatabaseInfo",
+    "DatabaseProblem",
     "DatabaseRefused",
     "Handle",
     "HandleEnum",
@@ -82,4 +92,6 @@ __all__ = [
     "TransactionStatus",
     "Version",
     "WriterBusy",
+    "select_database",
+    "validate_database_name",
 ]

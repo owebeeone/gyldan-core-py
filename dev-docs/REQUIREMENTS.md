@@ -1,8 +1,9 @@
 # gyldan-core-py: requirements
 
-Status: 16 November 2026. Requirements, with the interface. Required query
-support and outcome lookup include proposed spellings; other proposed
-additions remain listed under Deferred.
+Status: 17 November 2026. Current pure Python interface and conformance
+requirements. The catalogue, explicit per-layer history, ordered multiple
+parents and random Query extension are required now. Exact added calls and
+provider limits are specified in [the API addendum](CATALOG_AND_HISTORY_API.md).
 
 ## Purpose
 
@@ -48,8 +49,7 @@ counterpart of [gyldan-core](../../gyldan-core/dev-docs/REQUIREMENTS.md).
   several handles at once, children of both modes several levels deep, merges
   of everything and of a selection, reads through live and fixed handles, and
   the changes that touched a property.
-- **PYC-32.** *Later.* Once the query calls are in the interface, the random
-  run also runs a random condition tree after every step, through a live or
+- **PYC-32.** The random run also runs a random condition tree after every step, through a live or
   a fixed handle, and compares the answer with the model's.
 - **PYC-9.** The errors an implementation raises are classes defined here, so
   that a caller catches the same class whichever implementation is behind the
@@ -76,8 +76,8 @@ counterpart of [gyldan-core](../../gyldan-core/dev-docs/REQUIREMENTS.md).
   to build the header catalogue and file UUID-to-handle/unit inventory,
   including when an explicit selector is supplied. Opening cost is not
   promised independent of directory size. This discovery scan is distinct
-  from journal replay or a full file-body audit. The exact Python calls
-  remain deferred as stated below.
+  from journal replay or a full file-body audit. The common calls are `DatabaseCatalog.create`, `databases` and `open`,
+  specified in [the catalogue API](CATALOG_AND_HISTORY_API.md#database-folders).
 
 ### Values and keys
 
@@ -118,7 +118,8 @@ counterpart of [gyldan-core](../../gyldan-core/dev-docs/REQUIREMENTS.md).
   property that is not defined, and is refused with the not-acceptable
   error.
 - **PYC-31.** `get_concept_instance` raises the not-there error for an
-  instance that is not an instance of the named concept.
+  instance that is not an instance of the named concept. An explicit
+  `include_derived=True` also accepts derived concepts; the default stays exact.
 
 ### Concepts and definitions
 
@@ -174,27 +175,27 @@ counterpart of [gyldan-core](../../gyldan-core/dev-docs/REQUIREMENTS.md).
   the handle's own layer. Given the `int`, the handle is fixed at that change
   and reads its parents at the base the change recorded (CORE-133).
   `record_at` takes the same.
-- **PYC-36.** `last_change_number` returns a `LayerChange`: the UUID of the
-  handle whose layer holds the change, as text, and the change's number
-  there. The last change that touched an instance can lie in a parent's
-  layer, where a number alone would not name it (CORE-138).
+- **PYC-36.** `last_change_number` returns a `LayerChange` in an explicitly
+  selected layer. `layer_uuid` defaults to the receiving handle's own UUID.
+  It never orders unrelated local counters or implicitly falls back to an
+  ancestor. `history`, `previous`, `iterator_for` and `last_property_change`
+  use the same selection and fixed-view bounds. `changed_properties` accepts
+  an explicit `LayerChange`. See the history API for empty and prefix cases.
 
 ### History and handles
 
-- **PYC-40.** Handle lineage uses a list of direct parent handle UUIDs
-  (CORE-144). A
-  root's list is empty; a child in the first build has exactly one parent,
-  in the same logical database, and cycles are illegal. A root handle may
-  use the logical database UUID as its own UUID. This direct-parent list
-  is distinct from the `Version` pairs for every layer from a handle to
-  the root (PYC-34). Existing child-creation and merge calls retain their
-  single-parent meaning. The list representation does not add public
-  support for multiple-parent handles; that is deferred and is separate
-  from concept inheritance. A multiple-parent list is unsupported in the
-  first build, never silently truncated to its first entry.
+- **PYC-40.** Lineage is an ordered list of direct parent UUIDs. Roots have
+  no parents. Child creation takes the receiver first and then optional
+  additional parents, all from the same runtime database, without duplicates
+  or cycles. Resolution is first-parent-first over complete visible views;
+  tombstones mask later values. Multiple parents require an explicit direct
+  merge destination. Shared ancestor coordinates must be consistent because
+  `Version` represents each layer once; incompatible frozen bases are refused.
+  Depth-first handle iteration emits shared descendants once. A root may use
+  the logical database UUID as its UUID. This is separate from concept inheritance.
 - **PYC-26.** `previous` returns the instance as of the last earlier change
-  that touched it, bound to a handle fixed at that change, or `None` if there
-  is none. `record_at` is the instance through the handle fixed as `at`
+  that touched it in the selected layer, bound to that layer's handle fixed at
+  that publication and its recorded ancestry, or `None` with fewer than two touches. `record_at` is the instance through the handle fixed as `at`
   fixes it, and raises the not-there error if the instance is not visible
   then. `at` raises the not-there error for a change number below zero or
   above the handle's own latest, and for a version gyldan-core refuses
@@ -206,9 +207,9 @@ counterpart of [gyldan-core](../../gyldan-core/dev-docs/REQUIREMENTS.md).
 - **PYC-28.** `iterator` yields the handle and then each of its descendants,
   depth first, in the order they were made. `iterator_for` yields the handle
   fixed at each change that touched any of the given properties, those of
-  one layer oldest first. The order between a child's changes and its
-  parents', and what `previous` and `iterator_for` fix a handle at for a
-  change in a parent's layer, follow open decision 1 of gyldan-core.
+  one layer oldest first. Callers explicitly choose a layer; unrelated counters are never merged
+  into a synthetic chronology. An ancestor selection returns fixed handles
+  belonging to that ancestor layer with its recorded ancestry.
 
 ### Queries and result metadata
 
@@ -467,7 +468,7 @@ class Handle(ABC):
     # Instances
     def get_instance(self, instance_id: str) -> ConceptInstance: ...
     def get_concept(self, concept_name: str) -> ConceptInstance: ...
-    def get_concept_instance(self, concept_name: str, instance_id: str) -> ConceptInstance: ...
+    def get_concept_instance(self, concept_name: str, instance_id: str, *, include_derived: bool = False) -> ConceptInstance: ...
 
     # Required query support; exact spellings proposed (PYC-42)
     def instances_of(self, concept_id: str) -> QueryCursor: ...
@@ -486,15 +487,15 @@ class Handle(ABC):
     # History
     def at(self, version: Version | int) -> Self: ...                 # PYC-35
     def record_at(self, instance_id: str, version: Version | int) -> ConceptInstance: ...
-    def previous(self, instance_id: str) -> ConceptInstance | None: ...
-    def last_change_number(self, instance_id: str) -> LayerChange: ...  # PYC-36
+    def previous(self, instance_id: str, *, layer_uuid: str | None = None) -> ConceptInstance | None: ...
+    def last_change_number(self, instance_id: str, *, layer_uuid: str | None = None) -> LayerChange: ...  # PYC-36
     def iterator(self) -> Iterator[Self]: ...
-    def iterator_for(self, properties: set[PropertyKey]) -> Iterator[Self]: ...
+    def iterator_for(self, properties: set[PropertyKey], *, layer_uuid: str | None = None) -> Iterator[Self]: ...
 
     # Children
-    def create_handle(self, mode: HandleEnum) -> Self: ...
-    def merge(self) -> int: ...            # a change number of the parent's layer (PYC-33)
-    def merge_to_parent(self, keys: set[PropertyKey] | AllKeysEnum) -> int: ...
+    def create_handle(self, mode: HandleEnum, *, parents: tuple[Handle, ...] = ()) -> Self: ...
+    def merge(self, *, parent: Handle | None = None) -> int: ...            # a change number of the parent's layer (PYC-33)
+    def merge_to_parent(self, keys: set[PropertyKey] | AllKeysEnum, *, parent: Handle | None = None) -> int: ...
 
 
 class StorageIf(ABC):
@@ -598,9 +599,9 @@ The conformance suite covers at least:
   root and one parent for a child;
   parent identity is in the same logical database, cycles are refused, and
   the root may share the database UUID. Preserve the distinction between
-  direct parents and the complete ancestor `Version`; multiple-parent
-  input is unsupported, never truncated, and no creation or merge API for
-  it is implied.
+  direct parents and the complete ancestor `Version`; ordered precedence,
+  tombstones, explicit merge destination, incompatible ancestor versions and
+  failure-atomic creation are covered by shared/provider tests.
 - PYC-41, with a folder provider: while a rebuild is paused, affected current
   reads, new transactions and fresh opens needing that state refuse with
   `DatabaseRefused` and reason `rebuilding`. A read already holding a complete
@@ -617,8 +618,8 @@ The conformance suite covers at least:
   later writes occur. Inside a transaction, predicates see pending values
   while classes use starting committed schema; uncommitted concepts refuse
   object materialization. Canonical lookup/query/reference object identity
-  remains the object layer's guarantee. PYC-32's long random-query extension
-  remains separately deferred.
+  remains the object layer's guarantee. PYC-32 additionally checks random trees after every operation against an
+  independent oracle, through live and fixed handles.
 - The built-in concepts under their ids, in two databases (PYC-18).
 - Values: each property type with the Python types it takes and returns, and
   each refusal (PYC-19, PYC-20).
@@ -636,7 +637,7 @@ The conformance suite covers at least:
   overlay before and after its parent commits, and of a copy-on-write child
   (PYC-34); `at` of a version and of a change number, the second reading the
   parents at that change's base (PYC-35); the last change of an instance in
-  the handle's layer and in a parent's (PYC-36).
+  the explicitly selected own or ancestor layer (PYC-36).
 - History: `previous`, `record_at`, `at` at and beyond each end, a fixed
   handle fixed again (PYC-26, PYC-27); `iterator` over a tree of handles and
   `iterator_for` (PYC-28).
@@ -648,51 +649,24 @@ The conformance suite covers at least:
 - Objects generated from concepts, queries as objects, folders and
   migrations: [gyldan-python](../../gyldan-python/dev-docs/REQUIREMENTS.md).
 
-## Deferred
+## Provider work outside this package
 
-Not in the first build. Each is an addition that can be made later without
-undoing what is built first.
+The common catalogue, random-query extension and multiple-parent APIs are now
+required and implemented by Test Py. Core Py contains no disk scanner, native
+wrapper, durability, recovery or interprocess lock implementation. Those must
+pass the same contract with provider-specific fault and filesystem evidence.
+Memory-catalogue tests establish selection/session semantics only.
 
-- **Folder/opening additions:** PYC-11 remains deferred. The object-layer
-  additions are now required under PYC-43; outcome lookup and query/list support
-  remain required under PYC-37/PYC-42.
-- **The random run's queries:** PYC-32.
-- **Multiple-parent handle inheritance.** PYC-40's parent UUID list reserves
-  the representation; first-build creation and merge APIs remain
-  single-parent. This deferral does not govern concept inheritance.
+Existing text IDs, `HandleId`, iterator names and exact-membership defaults are
+retained. Additional convenience calls and their exact signatures are in
+[CATALOG_AND_HISTORY_API.md](CATALOG_AND_HISTORY_API.md). Applications serialize
+use of one handle and its instances; separate handles may transact concurrently.
+Closing a logical handle retains reads but refuses mutation. Closing its
+storage invalidates its API objects. No hidden thread-local transaction is used.
 
-Decisions that go with them, to be made then:
+## Settled Python choices
 
-- **Object-layer calls promoted:** PYC-43 now supplies keys, ancestry,
-  transaction state, keyed removal, database identity, same-state reading,
-  snapshots, schema/identity descriptions, own definitions and fixed-state
-  inspection. No folder provider is implied. Keyed store-property writes remain
-  a separate conformance addition when their cases are implemented.
-- **Needs with no call yet.** A layer above also needs: the properties a
-  given change touched; the latest change to one property, which a caller
-  can find only as the last handle `iterator_for` yields; a statement of
-  which calls may be made from several threads; and a statement
-  of what a handle or an instance that is kept does after its handle is
-  closed. The first, and the threads, are open decisions of
-  gyldan-core, and are settled there first.
-- **PYC-11 still has no folder-provider call.** PYC-43 readings expose
-  absence and default without an absence exception; a separate user-default
-  convenience spelling for PYC-10 is not added here. Database refused (PYC-29) is the error of the calls that PYC-11
-  adds, and of the opening calls an implementation has until then.
-- **Whether ids stay text** or become `uuid.UUID`, and whether a handle's
-  UUID gets a call: `get_id` gives the handle's label, while a `Version` and
-  a `LayerChange` name a handle by its UUID.
-- **Whether `iterator` and `iterator_for` stay,** given `at` and the history
-  calls.
-- **Whether `HandleId` stays.** No call takes or returns it.
-
-## Open decisions
-
-1. **Whether `get_concept_instance` accepts an instance of a concept that
-   extends the named one** (PYC-31), as a listing of the named concept's
-   instances does, or only an instance of exactly the named concept.
-
-Decided elsewhere, and shaping this interface: open decision 1 of gyldan-core
-(how the history calls order the changes of a child against those of its
-parents) settles what `previous` and `iterator_for` give across layers
-(PYC-26, PYC-28).
+History is explicitly per layer. Ordered parent precedence and an explicit
+merge destination are required for multiple-parent handles. Derived lookup is
+opt-in. These Python policy choices do not claim completed native-provider
+conformance or silently change the C++ implementation.

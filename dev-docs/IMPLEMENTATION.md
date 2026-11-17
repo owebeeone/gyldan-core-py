@@ -37,8 +37,9 @@ Recursive target schemas link by identity. Descriptor graphs are read-only.
 
 PYC-43 now supplies the object-facing reading, snapshot, membership and
 state APIs. See [the concrete addendum](OBJECT_LAYER_API.md); it closes the
-scalar-reference and live-cache read gaps while leaving the folder provider
-and native implementation work separate.
+scalar-reference and live-cache read gaps. The
+[catalogue/history addendum](CATALOG_AND_HISTORY_API.md) now adds the common
+folder contract, explicit layer history, ordered parents and convenience calls.
 
 ## Conformance scope
 
@@ -54,15 +55,22 @@ seven-layer traces compare each read with an independent slot model for both
 COW-over-overlay and overlay-over-COW trees. Native filesystem, durability and
 rebuild evidence requires native providers and is not established by Test Py.
 
-The requirements' open decisions remain open. Exact-concept lookup is the
-existing baseline for `get_concept_instance`. Cross-layer `previous` and
-property-history ordering are not silently frozen by these tests. The reference
-reports `NotAllowed(reason="unsettled_cross_layer_history")` when such an
-operation requires that decision; same-layer history is implemented.
-This is an explicit first-version limitation, not completed acceptance for
-PYC-26/PYC-28. An ancestor-qualified last-change coordinate is available, but
-the relative ordering of local versus subsequently changed ancestor events
-remains subject to that same decision.
+The shared suite now also supplies `LayerCases` and `QueryCases` with the same
+`storage_factory` fixture. Folder providers supply `catalog_factory` and subclass
+`CatalogCases`. Test Py runs all four groups. Two 700-operation Query traces
+check independently generated predicates against live/staged/fixed state over
+seven-layer trees, with simultaneous transactions, removals and full/selected
+merges. History checks never impose an order on unrelated layer counters.
 
-The remaining deferred calls and PYC-32's long randomized query extension stay
-deferred. No catalogue or provider discovery is added to the runtime package.
+`DatabaseCatalog`, `DatabaseInfo`, `DatabaseProblem` and `select_database` own
+the common folder-facing contract and full-inventory selection rules. Test Py's
+`MemoryCatalog` exercises those rules without touching files. Native scanners,
+header validation, durability, rebuild and interprocess locking remain work for
+native providers; none is implemented in this standard-library-only package.
+
+History defaults to the receiving layer; `layer_uuid` explicitly selects a
+reachable ancestor. Multiple-parent handles use ordered precedence and an
+explicit merge destination. Shared ancestors with incompatible frozen versions
+are refused because Version contains a unique coordinate per layer. Exact
+concept lookup remains the default, with derived lookup explicitly requested.
+See the addendum for signatures, lifecycle policy and examples.

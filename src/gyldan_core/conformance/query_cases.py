@@ -1,0 +1,286 @@
+"""Seeded Query conformance against a separate slot/transaction oracle."""
+
+import math
+import random
+
+import pytest
+
+from gyldan_core import Bound, Condition, HandleEnum, Look, PropertyKey, QueryKey
+from gyldan_core import PropertyType as T
+from gyldan_core import PropertyValue as V
+from gyldan_core import Test as Predicate
+
+from .cases import _world
+
+
+class QueryCases:
+    @pytest.mark.parametrize("seed", [28417, 97103])
+    def test_random_queries_during_layered_transactions(self, storage_factory, seed):
+        """Open transactions, merges, tombstones, frozen views and mixed values.
+
+        The oracle neither reads provider state nor calls its evaluator. Conditions
+        are generated alongside independent Python predicates, avoiding a second
+        interpreter of the production AST that could repeat its dispatch errors.
+        """
+        _, root, concept, first = _world(storage_factory)
+        root.start_transaction()
+        identities = [first] + [
+            root.get_instance(concept).create_instance() for _ in range(3)
+        ]
+        root.commit()
+        handles, parents, modes = [root], [None], [None]
+        local, frozen = [{}], [None]
+        active = {}
+        deleted = object()
+        rng = random.Random(seed)
+        keys = [QueryKey(k) for k in (None, True, 1, 1.0, "a", 1 << 100)]
+        slots = [(i, "value", keys[0]) for i in identities]
+        slots += [(i, "entries", k) for i in identities for k in keys[1:]]
+
+        def committed(index):
+            base = (
+                {}
+                if index == 0
+                else dict(frozen[index])
+                if modes[index] is HandleEnum.COW
+                else committed(parents[index])
+            )
+            base.update(local[index])
+            return base
+
+        def visible(index):
+            if index not in active:
+                return committed(index)
+            base, pending = active[index]
+            return base | pending
+
+        for branch in range(2):
+            parent = 0
+            for depth in range(3):
+                mode = HandleEnum.COW if (branch + depth) % 2 else HandleEnum.OVERLAY
+                frozen.append(committed(parent))
+                handles.append(handles[parent].create_handle(mode))
+                parents.append(parent)
+                modes.append(mode)
+                local.append({})
+                parent = len(handles) - 1
+
+        values = [V(n, T.BIGINT) for n in (-1 << 120, -1, 0, 1, (1 << 53) + 1)]
+        values += [
+            V(n, T.NUMBER) for n in (-math.inf, -0.0, 1.0, float(1 << 53), math.inf)
+        ]
+        values += [
+            V("", T.STRING),
+            V("a\0b", T.STRING),
+            V("z", T.STRING),
+            V(True, T.BOOLEAN),
+            V(False, T.BOOLEAN),
+            V(None, T.NULL),
+            V(None, T.CONCEPT_INSTANCE),
+            V(first, T.CONCEPT_INSTANCE),
+        ]
+        stored_values = [*values, V(float("nan"), T.NUMBER)]
+        absent = object()
+        saved = []
+        touched = [set() for _ in handles]
+        versions = [h.get_version().layers[0].change_number for h in handles]
+        history = [{} for _ in handles]
+
+        def family(value):
+            return (
+                "numeric"
+                if value.property_type in (T.NUMBER, T.BIGINT)
+                else value.property_type
+            )
+
+        def same_number_or_kind(a, b):
+            return family(a) == family(b) and a.value == b.value
+
+        def matches(value, kind, args):
+            if kind == "exists":
+                return True
+            if kind == "equals":
+                return same_number_or_kind(value, args[0])
+            if kind == "in":
+                return any(same_number_or_kind(value, other) for other in args)
+            if value.property_type in (T.NULL, T.CONCEPT_INSTANCE):
+                return False
+            if type(value.value) is float and math.isnan(value.value):
+                return False
+            lower, upper = args
+            return all(
+                bound is None
+                or (
+                    family(value) == family(bound.value)
+                    and (
+                        (
+                            value.value >= bound.value.value
+                            if bound.inclusive
+                            else value.value > bound.value.value
+                        )
+                        if is_lower
+                        else (
+                            value.value <= bound.value.value
+                            if bound.inclusive
+                            else value.value < bound.value.value
+                        )
+                    )
+                )
+                for is_lower, bound in ((True, lower), (False, upper))
+            )
+
+        def condition(depth=0):
+            if depth < 2 and rng.randrange(3) == 0:
+                children = [condition(depth + 1) for _ in range(rng.randrange(4))]
+                if rng.randrange(2):
+                    return Condition.all_of(
+                        *(c for c, _ in children)
+                    ), lambda data, i: all(f(data, i) for _, f in children)
+                return Condition.any_of(*(c for c, _ in children)), lambda data, i: any(
+                    f(data, i) for _, f in children
+                )
+            if depth < 2 and rng.randrange(5) == 0:
+                child, evaluate = condition(depth + 1)
+                return Condition.negation(child), lambda data, i: not evaluate(data, i)
+            name = rng.choice(("value", "entries"))
+            look_kind = rng.randrange(3)
+            key = keys[0] if look_kind == 0 else rng.choice(keys[1:])
+            look = (
+                Look.single_value()
+                if look_kind == 0
+                else Look.entry(key)
+                if look_kind == 1
+                else Look.any_entry()
+            )
+            kind = rng.choice(("exists", "equals", "in", "range"))
+            if kind == "exists":
+                predicate, args = Predicate.exists(), ()
+            elif kind == "equals":
+                args = (rng.choice(values),)
+                predicate = Predicate.equals(args[0])
+            elif kind == "in":
+                args = tuple(rng.choices(values, k=rng.randrange(5)))
+                predicate = Predicate.one_of(args)
+            else:
+                ordered = rng.choice((values[:10], values[10:13], values[13:15]))
+                args = tuple(
+                    None
+                    if rng.randrange(3) == 0
+                    else Bound(rng.choice(ordered), bool(rng.randrange(2)))
+                    for _ in range(2)
+                )
+                predicate = Predicate.in_range(*args)
+
+            def evaluate(data, identity):
+                if look_kind == 2:
+                    candidates = [
+                        value
+                        for (i, prop, k), value in data.items()
+                        if i == identity
+                        and prop == name
+                        and k != keys[0]
+                        and value is not deleted
+                    ]
+                else:
+                    value = data.get((identity, name, key), deleted)
+                    candidates = [] if value is deleted else [value]
+                return any(matches(value, kind, args) for value in candidates)
+
+            return Condition.leaf(name, look, predicate), evaluate
+
+        def publish(index, base, edits):
+            changed = {
+                slot: value
+                for slot, value in edits.items()
+                if (absent if base.get(slot, deleted) is deleted else base[slot])
+                != (absent if value is deleted else value)
+            }
+            if changed:
+                versions[index] += 1
+                local[index].update(changed)
+                touched[index].update(changed)
+                for slot in changed:
+                    history[index].setdefault(slot, []).append(versions[index])
+            return versions[index]
+
+        for step in range(700):
+            index = rng.randrange(len(handles))
+            handle = handles[index]
+            action = rng.randrange(6)
+            if index in active:
+                if action in (0, 1):
+                    base, edits = active.pop(index)
+                    if action == 0:
+                        expected_number = publish(index, base, edits)
+                        assert handle.commit() == expected_number, (
+                            seed,
+                            step,
+                            "commit",
+                        )
+                    else:
+                        handle.rollback()
+                else:
+                    slot = rng.choice(slots)
+                    identity, name, key = slot
+                    value = (
+                        deleted if rng.randrange(4) == 0 else rng.choice(stored_values)
+                    )
+                    obj = handle.get_instance(identity)
+                    if value is deleted:
+                        if key == keys[0]:
+                            obj.remove_property(name)
+                        else:
+                            obj.remove_keyed_property(name, key)
+                    elif key == keys[0]:
+                        obj.set_property(name, value)
+                    else:
+                        obj.set_keyed_property(name, key, value)
+                    active[index][1][slot] = value
+            elif action == 0 and index and parents[index] not in active:
+                parent = parents[index]
+                full = bool(rng.randrange(2))
+                selected = touched[index] if full else {rng.choice(slots)}
+                source, base = committed(index), committed(parent)
+                edits = {slot: source.get(slot, deleted) for slot in selected}
+                expected_number = publish(parent, base, edits)
+                actual = (
+                    handle.merge()
+                    if full
+                    else handle.merge_to_parent(
+                        {PropertyKey(*slot) for slot in selected}
+                    )
+                )
+                assert actual == expected_number, (seed, step, "merge")
+            else:
+                handle.start_transaction()
+                active[index] = committed(index), {}
+
+            for reader in rng.sample(range(len(handles)), 3):
+                tree, evaluate = condition()
+                expected = [i for i in identities if evaluate(visible(reader), i)]
+                actual = [
+                    i.get_instance_id() for i in handles[reader].find(concept, tree)
+                ]
+                assert actual == expected, (seed, step, reader, tree)
+            if step % 23 == 0:
+                reader = rng.randrange(len(handles))
+                data = active[reader][0] if reader in active else committed(reader)
+                fixed = handles[reader].at(handles[reader].get_version())
+                saved.append((fixed, dict(data)))
+            if step % 13 == 0:
+                reader = rng.randrange(len(handles))
+                slot = rng.choice(slots)
+                coordinate = handles[reader].last_property_change(PropertyKey(*slot))
+                expected = history[reader].get(slot, [])
+                assert (None if coordinate is None else coordinate.change_number) == (
+                    expected[-1] if expected else None
+                ), (seed, step, "history")
+
+        for fixed, data in saved:
+            for _ in range(4):
+                tree, evaluate = condition()
+                assert [i.get_instance_id() for i in fixed.find(concept, tree)] == [
+                    i for i in identities if evaluate(data, i)
+                ], (seed, "fixed", tree)
+        for index in active:
+            handles[index].rollback()
