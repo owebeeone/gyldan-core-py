@@ -21,3 +21,7 @@ Importing `gyldan_core` does not import pytest or a provider.
 
 See [implementation notes](dev-docs/IMPLEMENTATION.md) for the delivered API,
 validation and unresolved contract boundaries.
+
+The shared Query vocabulary is in `gyldan_core.query`. See the
+[object-layer API](dev-docs/OBJECT_LAYER_API.md) for combined readings, tagged
+keys, snapshots, runtime membership and provider obligations.

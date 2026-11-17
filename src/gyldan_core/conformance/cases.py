@@ -206,7 +206,8 @@ class ModelCases:
             return list(root.find(concept, Condition.leaf(Look(name), test)))
 
         assert len(query(Predicate(TestKind.EXISTS))) == 1
-        assert not query(Predicate(TestKind.EQUAL, (V(float("nan"), T.NUMBER),)))
+        with pytest.raises(NotAcceptable, match="no_order"):
+            Predicate(TestKind.EQUAL, (V(float("nan"), T.NUMBER),))
         assert not query(Predicate(TestKind.RANGE))
         assert not query(Predicate(TestKind.EXISTS), "fallback")
         root.start_transaction()

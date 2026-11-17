@@ -5,6 +5,16 @@ is implemented; see [implementation notes](IMPLEMENTATION.md). This design
 retains the deferred interfaces and unresolved requirement boundaries below;
 the delivered first version does not claim complete provider acceptance.
 
+## Current object API addendum
+
+The authorized object-layer implementation promotes PYC-43/PYC-44. The exact
+public calls and the resolution of the scalar/cache/reference seams are in
+[OBJECT_LAYER_API.md](OBJECT_LAYER_API.md). That addendum supersedes this design's
+earlier statements that keys, removal, membership, state, combined reading,
+snapshots and description accessors are still waiting for a public interface.
+Folder providers, native implementation, cross-layer history and unrelated
+open policy decisions remain separate.
+
 ## Responsibility, scope and authority
 
 This repository owns the pure Python model interfaces, value types, errors and
@@ -27,8 +37,8 @@ consume the interface. Changes in those repositories require their own scope.
 Preserve the published names `StorageIf`, `HandleEnum`, `AllKeysEnum`,
 `ConceptInstance`, `ConceptBuilder`, `PropertyKey`, `PropertyValue`, `Version`
 and `LayerChange`. `HandleId` remains present while its retention is undecided.
-Do not rename classes, invent compatibility aliases or add abstract methods
-merely because a design sketch suggests them. PYC-37's outcome lookup and
+Preserve existing names; PYC-43 explicitly authorizes the added abstract
+methods for the object layer, rather than inferring them from a design sketch. PYC-37's outcome lookup and
 PYC-42's query/list/condition/result support are required now, with exact
 spellings proposed; other additions remain subject to
 [Deferred](REQUIREMENTS.md#deferred).

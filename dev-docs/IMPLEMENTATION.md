@@ -14,7 +14,9 @@ before checking the explicitly selected type.
 
 ## Query contract selected for this implementation
 
-Construct a leaf with `Condition.leaf(Look(name, kind, key), Test(...))`.
+The shared implementation is `gyldan_core.query`. Construct a leaf with
+`Condition.leaf(name, Look.entry(key), Test.equals(value))`, or use the
+original `Condition.leaf(Look(name, kind, key), Test(...))` form.
 Look kinds are `SINGLE`, `ENTRY` and `ANY_ENTRY`; entry selectors require an
 actual key. Tests are `EXISTS`, `EQUAL`, `IN` and `RANGE`. Equality/membership
 carry an immutable `values` tuple; ranges carry optional `Bound(value,
@@ -33,9 +35,10 @@ Python name, parent identities, resolved property descriptors and schema stamp.
 Property metadata includes shape/type/target fields as immutable typed pairs.
 Recursive target schemas link by identity. Descriptor graphs are read-only.
 
-These are the concrete Python spellings selected from PYC-42's proposed
-surface. They do not settle the deferred object-facade APIs, folder provider,
-scalar-reference batching or value-cache validation questions.
+PYC-43 now supplies the object-facing reading, snapshot, membership and
+state APIs. See [the concrete addendum](OBJECT_LAYER_API.md); it closes the
+scalar-reference and live-cache read gaps while leaving the folder provider
+and native implementation work separate.
 
 ## Conformance scope
 

@@ -62,6 +62,8 @@ def _uuid(value: str) -> str:
 
 def _key(value: Key) -> tuple:
     """Canonical tagged key, also suitable for CORE-54 ordering."""
+    if isinstance(value, QueryKey):
+        value = value.value
     if value is None:
         return (0,)
     if type(value) is bool:
@@ -73,6 +75,44 @@ def _key(value: Key) -> tuple:
     if type(value) is str:
         return (4, _text(value))
     raise NotAcceptable("invalid_key")
+
+
+@dataclass(frozen=True, eq=False)
+class QueryKey:
+    """Owning tagged Query key. Python-equal numeric kinds remain distinct.
+
+    Use these keys when constructing a dict containing both 1 and 1.0, for
+    example. A raw Python dict has already lost that distinction before any
+    database call can inspect it. None is the single-value selector.
+    """
+
+    value: Key
+
+    def __post_init__(self):
+        if isinstance(self.value, QueryKey):
+            object.__setattr__(self, "value", self.value.value)
+        tag = _key(self.value)
+        if tag[0] == 3 and tag[1] == 0:
+            object.__setattr__(self, "value", 0.0)
+
+    @property
+    def kind(self):
+        return ("none", "boolean", "integer", "float", "text")[_key(self.value)[0]]
+
+    def __eq__(self, other):
+        return isinstance(other, QueryKey) and _key(self.value) == _key(other.value)
+
+    def __hash__(self):
+        return hash(_key(self.value))
+
+    def __lt__(self, other):
+        if not isinstance(other, QueryKey):
+            return NotImplemented
+        return _key(self.value) < _key(other.value)
+
+
+# Public input type includes the owning tagged wrapper as well as raw forms.
+Key = int | str | bool | float | None | QueryKey
 
 
 @dataclass(frozen=True)
@@ -89,6 +129,10 @@ class PropertyKey:
     def __post_init__(self):
         _uuid(self.record_id)
         _text(self.property_name)
+        if isinstance(self.property_instance_id, QueryKey):
+            object.__setattr__(
+                self, "property_instance_id", self.property_instance_id.value
+            )
         tag = _key(self.property_instance_id)
         if tag[0] == 3 and tag[1] == 0:
             object.__setattr__(self, "property_instance_id", 0.0)

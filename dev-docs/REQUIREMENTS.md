@@ -325,6 +325,22 @@ counterpart of [gyldan-core](../../gyldan-core/dev-docs/REQUIREMENTS.md).
   a handle label or a possible change number (PYC-37). An unavailable state
   during rebuild uses the refusal of PYC-41, including on a later read.
 
+## Object-layer API additions (17 November 2026)
+
+- **PYC-43.** The public contract now includes keyed enumeration/removal,
+  own-definition enumeration, runtime database identity, handle state,
+  captured read snapshots, complete schema/instance descriptions and combined
+  value/default/view/reference-metadata readings. The exact signatures are in
+  [OBJECT_LAYER_API.md](OBJECT_LAYER_API.md) and the package ABCs. Providers
+  implement these calls; object consumers never inspect provider-private state.
+- **PYC-44.** `gyldan_core.query` owns the one Python query algebra mirroring
+  gyldan-query's Condition/Look/Test/Bound shape. Core Py re-exports the same
+  types. Tagged `QueryKey` values preserve none/boolean/integer/float/text
+  identity and ordering, arbitrary integer magnitude, normalized real zero,
+  and NaN-key refusal. A no-key selector is not an entry. NaN query literals
+  and empty leaf properties are refused on construction, including in otherwise
+  unused branches. Stored NaN values remain permitted and fail numeric matches.
+
 ## Interface
 
 Module `gyldan_core`.
@@ -637,12 +653,9 @@ The conformance suite covers at least:
 Not in the first build. Each is an addition that can be made later without
 undoing what is built first.
 
-- **The additions to this interface** are settled when work on the Python
-  repositories starts, not before. Until then the interface is as written
-  above. PYC-10 and PYC-11 stand as requirements; the calls that meet them
-  are chosen then. The transaction-outcome lookup of PYC-37 and its error
-  identities, and query/list/condition/result support of PYC-42, are required
-  now; only their exact Python spellings are proposed.
+- **Folder/opening additions:** PYC-11 remains deferred. The object-layer
+  additions are now required under PYC-43; outcome lookup and query/list support
+  remain required under PYC-37/PYC-42.
 - **The random run's queries:** PYC-32.
 - **Multiple-parent handle inheritance.** PYC-40's parent UUID list reserves
   the representation; first-build creation and merge APIs remain
@@ -650,29 +663,11 @@ undoing what is built first.
 
 Decisions that go with them, to be made then:
 
-- **Calls to add.** The object layer of gyldan-python needs six further calls that
-  are not in the interface above: the keys of a keyed property; whether a
-  concept is, or extends, another; whether a transaction
-  is open; removing one entry of a keyed property; which database a handle
-  belongs to, so that two handles can be asked whether they share one; and a
-  read that gives a value together with its definition's `required` and
-  `default`, in one state. Query/list calls and the condition tree are
-  required by PYC-42 above. Without the remaining additions the object
-  layer cannot be written against this interface alone: it shortens a list
-  and drops a map entry by removing one entry, it checks that a reference
-  stays within one database, and it reads a value and its default in one
-  read.
-  The database-membership call must distinguish runtime database instances:
-  an ordinary folder copy retains stored UUIDs and is still a different
-  instance. Matching persisted UUIDs alone cannot establish membership in
-  the same runtime database. Its identity representation remains undecided.
-- **How a removal names the entry:** a key argument on `remove_property`, or
-  another form.
-- **Calls the conformance suite will use.** Three more calls of the C++
-  interface serve conformance cases: the definitions a concept defines
-  itself, apart from those it inherits; whether a handle is fixed; and
-  writing a keyed store property (reading one is in the interface above).
-  Each is added with the cases that use it (PYC-7).
+- **Object-layer calls promoted:** PYC-43 now supplies keys, ancestry,
+  transaction state, keyed removal, database identity, same-state reading,
+  snapshots, schema/identity descriptions, own definitions and fixed-state
+  inspection. No folder provider is implied. Keyed store-property writes remain
+  a separate conformance addition when their cases are implemented.
 - **Needs with no call yet.** A layer above also needs: the properties a
   given change touched; the latest change to one property, which a caller
   can find only as the last handle `iterator_for` yields; a statement of
@@ -680,8 +675,9 @@ Decisions that go with them, to be made then:
   of what a handle or an instance that is kept does after its handle is
   closed. The first, and the threads, are open decisions of
   gyldan-core, and are settled there first.
-- **PYC-10 and PYC-11 are requirements with no call yet** in the interface
-  above. Database refused (PYC-29) is the error of the calls that PYC-11
+- **PYC-11 still has no folder-provider call.** PYC-43 readings expose
+  absence and default without an absence exception; a separate user-default
+  convenience spelling for PYC-10 is not added here. Database refused (PYC-29) is the error of the calls that PYC-11
   adds, and of the opening calls an implementation has until then.
 - **Whether ids stay text** or become `uuid.UUID`, and whether a handle's
   UUID gets a call: `get_id` gives the handle's label, while a `Version` and

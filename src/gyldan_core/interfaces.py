@@ -13,6 +13,7 @@ from .values import (
     PropertyKey,
     PropertyType,
     PropertyValue,
+    QueryKey,
     TransactionOutcome,
     Version,
 )
@@ -55,6 +56,32 @@ class QueryMetadata:
     class_available: bool
 
 
+class DatabaseIdentity:
+    """Opaque runtime database identity; holding it does not retain the database."""
+
+
+@dataclass(frozen=True)
+class PropertyReading:
+    """One captured scalar/collection read, including defaults and reference classes.
+
+    Providers may return the supplied cached reading unchanged when its token
+    still names this view. This checks freshness without fetching the value
+    again or making a second public metadata call on a cache miss.
+    """
+
+    database_identity: DatabaseIdentity
+    instance_id: str
+    property_name: str
+    key: QueryKey
+    value: PropertyValue | None
+    definition: PropertyDescriptor
+    view: QueryView
+    metadata: QueryMetadata
+    reference: QueryMetadata | None = None
+    entries: tuple[tuple[QueryKey, PropertyValue], ...] | None = None
+    references: Mapping[QueryKey, QueryMetadata] | None = None
+
+
 class ConceptBuilder(ABC):
     @abstractmethod
     def get_concept_name(self) -> str: ...
@@ -69,6 +96,12 @@ class ConceptBuilder(ABC):
 
 
 class ConceptInstance(ABC):
+    @abstractmethod
+    def get_own_property_definitions(self) -> dict[str, "ConceptInstance"]: ...
+    @abstractmethod
+    def get_property_keys(self, property_name: str) -> tuple[QueryKey, ...]: ...
+    @abstractmethod
+    def remove_keyed_property(self, property_name: str, key: Key) -> None: ...
     @abstractmethod
     def get_handle(self) -> "Handle": ...
     @abstractmethod
@@ -119,6 +152,33 @@ class QueryCursor(ABC):
 
 
 class Handle(ABC):
+    @abstractmethod
+    def database_identity(self) -> DatabaseIdentity: ...
+    @abstractmethod
+    def in_transaction(self) -> bool: ...
+    @abstractmethod
+    def is_fixed(self) -> bool: ...
+    @abstractmethod
+    def is_closed(self) -> bool: ...
+    @abstractmethod
+    def concept_is_a(self, concept_id: str, ancestor_id: str) -> bool: ...
+    @abstractmethod
+    def snapshot(self, *, committed: bool = False) -> "Handle": ...
+    @abstractmethod
+    def describe_instance(self, instance_id: str) -> QueryMetadata: ...
+    @abstractmethod
+    def schema(self, concept_id: str) -> Mapping[str, ConceptDescriptor]: ...
+    @abstractmethod
+    def reading(
+        self,
+        instance_id: str,
+        property_name: str,
+        key: Key = None,
+        *,
+        cached: PropertyReading | None = None,
+        entries: bool = False,
+        committed: bool = False,
+    ) -> PropertyReading: ...
     @abstractmethod
     def get_id(self) -> str: ...
     @abstractmethod
@@ -174,6 +234,12 @@ class Handle(ABC):
 
 
 class StorageIf(ABC):
+    @abstractmethod
+    def database_identity(self) -> DatabaseIdentity: ...
+    @abstractmethod
+    def close(self) -> None: ...
+    @abstractmethod
+    def is_closed(self) -> bool: ...
     @abstractmethod
     def get_handle(self, key: str) -> Handle: ...
     @abstractmethod
