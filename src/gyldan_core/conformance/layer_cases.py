@@ -34,10 +34,13 @@ class LayerCases:
         child = root.create_handle(Mode.OVERLAY)
         root_uuid = root.get_version().layers[0].handle_uuid
         child_uuid = child.get_version().layers[0].handle_uuid
+        parent_first = None
         for handle, value in ((root, 10), (child, 20), (root, 30), (child, 40)):
             handle.start_transaction()
             handle.get_instance(instance).set_property("value", V(value, T.NUMBER))
-            handle.commit()
+            committed = handle.commit()
+            if handle is root and parent_first is None:
+                parent_first = committed
         assert child.last_change_number(instance) == LayerChange(child_uuid, 2)
         assert child.last_change_number(
             instance, layer_uuid=root_uuid
@@ -57,7 +60,7 @@ class LayerCases:
         fixed = child.at(1)
         assert fixed.last_property_change(key) == LayerChange(child_uuid, 1)
         assert fixed.previous(instance) is None
-        assert fixed.history(instance, layer_uuid=root_uuid) == root.at(2).history(
+        assert fixed.history(instance, layer_uuid=root_uuid) == root.at(parent_first).history(
             instance
         )
         with pytest.raises(NotThere, match="change"):
@@ -148,7 +151,7 @@ class LayerCases:
         root.start_transaction()
         derived = root.get_concept("concept").get_concept_builder("Derived").build()
         root.get_instance(derived).set_keyed_property(
-            "extends", "parent", V(concept, T.CONCEPT_INSTANCE)
+            "extends", concept, V(concept, T.CONCEPT_INSTANCE)
         )
         actual = root.get_instance(derived).create_instance()
         root.set_keyed_store_property("setting", True, V(5, T.NUMBER))

@@ -227,10 +227,13 @@ class QueryCases:
                     )
                     obj = handle.get_instance(identity)
                     if value is deleted:
-                        if key == keys[0]:
-                            obj.remove_property(name)
-                        else:
-                            obj.remove_keyed_property(name, key)
+                        # Generate valid removals. CORE-59 refuses removing an
+                        # absent value; refusal behavior has separate tests.
+                        if visible(index).get(slot, deleted) is not deleted:
+                            if key == keys[0]:
+                                obj.remove_property(name)
+                            else:
+                                obj.remove_keyed_property(name, key)
                     elif key == keys[0]:
                         obj.set_property(name, value)
                     else:

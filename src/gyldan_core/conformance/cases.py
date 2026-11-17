@@ -178,17 +178,18 @@ class ModelCases:
 
     def test_local_history_and_fixed_bounds(self, storage_factory):
         _, root, _, instance = _world(storage_factory)
+        written = []
         for n in range(5):
             root.start_transaction()
             root.get_instance(instance).set_property("value", V(n, T.NUMBER))
-            root.commit()
+            written.append(root.commit())
         assert root.previous(instance).get_property("value") == V(3, T.NUMBER)
         assert root.last_change_number(instance) == root.get_version().layers[0]
         history = list(root.iterator_for({PropertyKey(instance, "value", None)}))
         assert [
             h.get_instance(instance).get_property("value").value for h in history
         ] == list(range(5))
-        assert history[2].at(2).get_instance(instance).get_property("value").value == 0
+        assert history[2].at(written[0]).get_instance(instance).get_property("value").value == 0
         for n in (-1, 999):
             with pytest.raises(NotThere):
                 root.at(n)
