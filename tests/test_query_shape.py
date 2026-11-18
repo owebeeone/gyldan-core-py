@@ -25,8 +25,17 @@ def test_one_shared_ast_and_cpp_constructor_forms():
     assert single.property == "value"
     with pytest.raises(NotAcceptable):
         query.Condition.leaf("", query.Test.exists())
-    with pytest.raises(NotAcceptable):
-        query.Look.entry(None)
+
+
+@pytest.mark.parametrize("key", [None, query.QueryKey(None)])
+def test_entry_requires_a_concrete_key(key):
+    with pytest.raises(NotAcceptable, match="^invalid_look$"):
+        query.Look.entry(key)
+
+
+@pytest.mark.parametrize("key", [0, False, query.QueryKey(0), query.QueryKey(False)])
+def test_entry_preserves_valid_falsy_keys(key):
+    assert query.Look.entry(key).key is key
 
 
 def test_tagged_key_order_magnitude_normalization_and_hashing():
