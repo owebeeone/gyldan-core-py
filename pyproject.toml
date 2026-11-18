@@ -12,6 +12,7 @@ dependencies = []
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
+validation = ["gyldan-validator>=0.1.0,<0.2"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/gyldan_core"]

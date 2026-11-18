@@ -42,6 +42,25 @@ The snapshot's `Version` names the committed base; pending identity is carried
 by `QueryView`, not invented as a historical change number. Existing historical
 `at` behavior and the unresolved cross-layer history ordering are unchanged.
 
+## Property validators
+
+`define_property` accepts an optional keyword-only `validator` rule. The
+builder is available through `gyldan_core.validation` when Gyldan Validator
+is installed. The provider stores the rule's JSON on the resulting property
+definition. Passing `None` leaves the definition without an application
+validator. Providers check the declared type and default at installation and
+apply the rule to subsequent writes. Explicit field references in rules are
+refused as `unsupported_validator` in this first integration.
+
+```python
+from gyldan_core import PropertyType
+from gyldan_core.validation import value
+
+measurement.define_property(
+    "score", PropertyType.NUMBER, required=False, validator=value >= 0
+)
+```
+
 ## Shared Python Query module
 
 `gyldan_core.query` owns the one low-level AST. Root Core Py exports and the old
