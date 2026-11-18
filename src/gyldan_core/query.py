@@ -206,7 +206,7 @@ class Condition:
 
     @classmethod
     def negation(cls, part):
-        return ~part
+        return cls(ConditionKind.NOT, (part,))
 
 
 __all__ = [

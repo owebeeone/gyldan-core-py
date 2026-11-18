@@ -11,9 +11,16 @@ def test_immutable_inspectable_boolean_algebra():
     tree = (leaf & ~leaf) | Condition.all_of()
     assert tree.kind is ConditionKind.ANY
     assert tree.children[0].children[1].kind is ConditionKind.NOT
+    assert Condition.negation(leaf) == ~leaf
     assert leaf.test.values[0].value == 5
     with pytest.raises(AttributeError):
         leaf.look = Look("y")
+
+
+@pytest.mark.parametrize("operand", [1, True, "x"])
+def test_negation_rejects_non_condition_operands(operand):
+    with pytest.raises(NotAcceptable, match="^invalid_condition$"):
+        Condition.negation(operand)
 
 
 @pytest.mark.parametrize(
