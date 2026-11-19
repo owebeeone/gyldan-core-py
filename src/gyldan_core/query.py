@@ -44,6 +44,8 @@ class Look:
             or (self.kind is not LookKind.ENTRY and self.key is not None)
         ):
             raise NotAcceptable("invalid_look")
+        if self.kind is LookKind.ENTRY and not isinstance(self.key, QueryKey):
+            object.__setattr__(self, "key", QueryKey(self.key))
 
     @classmethod
     def single_value(cls):

@@ -35,7 +35,16 @@ def test_entry_requires_a_concrete_key(key):
 
 @pytest.mark.parametrize("key", [0, False, query.QueryKey(0), query.QueryKey(False)])
 def test_entry_preserves_valid_falsy_keys(key):
-    assert query.Look.entry(key).key is key
+    assert query.Look.entry(key).key == query.QueryKey(key)
+
+
+def test_entry_condition_equality_distinguishes_tagged_key_kinds():
+    def entry(key):
+        return query.Condition.leaf("items", query.Look.entry(key), query.Test.exists())
+
+    assert len({entry(True), entry(1), entry(1.0)}) == 3
+    assert entry(1) == entry(query.QueryKey(1))
+    assert hash(entry(1)) == hash(entry(query.QueryKey(1)))
 
 
 def test_tagged_key_order_magnitude_normalization_and_hashing():
