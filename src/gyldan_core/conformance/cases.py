@@ -120,6 +120,40 @@ class ModelCases:
             < 0
         )
 
+    def test_commit_revalidates_writes_after_schema_restoration(self, storage_factory):
+        _, root, concept, instance = _world(storage_factory)
+        owner = root.get_instance(concept)
+        record = root.get_instance(instance)
+        original = V(1, T.NUMBER)
+        root.start_transaction()
+        definition = owner.define_property("value", T.NUMBER, False)
+        record.set_property("value", original)
+        change = root.commit()
+        before = root.get_version()
+
+        root.start_transaction()
+        owner.define_property("value", T.STRING, False)
+        record.set_property("value", V("temporary", T.STRING))
+        owner.define_property("value", T.NUMBER, False)
+        with pytest.raises(NotAcceptable):
+            root.commit()
+
+        assert not root.in_transaction()
+        assert root.get_version() == before
+        assert record.get_property("value") == original
+        assert root.get_instance(definition).get_property("property_type") == V(
+            T.NUMBER.value, T.STRING
+        )
+
+        root.start_transaction()
+        owner.define_property("value", T.STRING, False)
+        record.set_property("value", V("temporary", T.STRING))
+        owner.define_property("value", T.NUMBER, False)
+        replacement = V(2, T.NUMBER)
+        record.set_property("value", replacement)
+        assert root.commit() == change + 1
+        assert record.get_property("value") == replacement
+
     def test_builder_refusal_is_atomic_and_consumed(self, storage_factory):
         _, root, concept, _ = _world(storage_factory)
         root.start_transaction()
