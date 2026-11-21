@@ -244,6 +244,9 @@ class Handle(ABC):
     @abstractmethod
     def changed_properties(self, change: LayerChange) -> tuple[PropertyKey, ...]: ...
     @abstractmethod
+    def created_instances(self, change: LayerChange) -> tuple[str, ...]:
+        """Instances created by one change, sorted, including any with no slot set."""
+    @abstractmethod
     def last_property_change(
         self, property: PropertyKey, *, layer_uuid: str | None = None
     ) -> LayerChange | None: ...

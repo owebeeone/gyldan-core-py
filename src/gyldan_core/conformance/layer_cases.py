@@ -70,6 +70,33 @@ class LayerCases:
         assert child.get_parent_ids() == (root_uuid,)
         assert root.get_parent_ids() == ()
 
+    def test_created_instances_lists_each_changes_creations(self, storage_factory):
+        _, root, concept, instance = _world(storage_factory)
+        created_with = root.get_version().layers[-1]
+        assert instance in root.created_instances(created_with)
+        root.start_transaction()
+        bare = root.get_instance(concept).create_instance()
+        root.commit()
+        bare_change = root.get_version().layers[-1]
+        # A creation with no slot set writes no slot but is still listed.
+        assert root.changed_properties(bare_change) == ()
+        assert root.created_instances(bare_change) == (bare,)
+        root.start_transaction()
+        root.get_instance(bare).set_property("value", V(1, T.NUMBER))
+        root.commit()
+        assert root.created_instances(root.get_version().layers[-1]) == ()
+        child = root.create_handle(Mode.OVERLAY)
+        child.start_transaction()
+        mine = child.get_instance(concept).create_instance()
+        child.commit()
+        child_layer = child.get_version().layers[0]
+        assert child.created_instances(child_layer) == (mine,)
+        assert child.created_instances(bare_change) == (bare,)
+        with pytest.raises(NotThere, match="change"):
+            child.created_instances(LayerChange(child_layer.handle_uuid, 9))
+        with pytest.raises(NotAcceptable):
+            root.created_instances((bare_change.handle_uuid, bare_change.change_number))
+
     @pytest.mark.parametrize("mode", list(Mode))
     def test_multi_parent_precedence_explicit_merge_and_history(
         self, storage_factory, mode

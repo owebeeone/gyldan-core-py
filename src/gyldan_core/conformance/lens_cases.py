@@ -568,8 +568,14 @@ class LensCases:
             assert dict(moved.delta.added) == dict(full.added)
             assert moved.delta.removed == full.removed
             assert dict(moved.delta.updated) == dict(full.updated)
+            fresh = evaluate_tracked(handle, selection, params)
+            assert dict(moved.tracked.result.records) == dict(fresh.result.records)
+            assert moved.tracked.dependencies == fresh.dependencies
             tracked = moved.tracked
+            work.append(moved.work)
             return moved.delta
+
+        work = []
 
         unrelated = step(False, lambda: self.change(
             handle, fixture.id("iss_b_core"), title=V("Sync cursor leaks again", T.STRING)))
@@ -578,6 +584,12 @@ class LensCases:
         retitled = step(True, lambda: self.change(
             handle, fixture.id("iss_ui_flicker"), title=V("List flickers", T.STRING)))
         assert self.names(fixture, retitled.updated) == {"iss_ui_flicker"}
+        if work[-1] is not None:
+            # Native advance: a title is projected, not walked, so no operator
+            # node runs again and only the retitled record is projected again.
+            nodes_evaluated, nodes_reused, projected, kept = work[-1]
+            assert (nodes_evaluated, projected) == (0, 1)
+            assert nodes_reused > 0 and kept > 0
 
         moved_focus = step(True, lambda: self.create(
             handle, fixture, "TaskComponent",
@@ -608,6 +620,18 @@ class LensCases:
         assert moved.affected
         entry = moved.delta.updated[fixture.id("iss_api_timeout")]
         assert entry[2]["priority"] == V(1, T.BIGINT)
+
+    def test_advance_sees_a_new_record_with_no_values(self, lens):
+        handle, fixture = lens
+        selection = lens_rules((SUMMARY, Scan("Project")))
+        tracked = evaluate_tracked(handle, selection)
+        handle.start_transaction()
+        bare = handle.get_instance(fixture.concepts["Project"]).create_instance()
+        handle.commit()
+        moved = advance(handle, tracked)
+        assert moved.affected
+        assert set(moved.delta.added) == {bare}
+        assert moved.delta.added[bare][2] == {}
 
     # A provider may evaluate selections natively. Its results and read sets
     # must equal the reference evaluator's, for every operator.

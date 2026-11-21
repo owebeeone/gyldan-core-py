@@ -34,6 +34,7 @@ __all__ = [
     "Dependencies",
     "Tracked",
     "advance",
+    "changes_between",
     "evaluate_tracked",
     "touched_slots",
     "watch_selection",
@@ -433,12 +434,16 @@ def _native(handle, selection, params):
     hook = getattr(handle, "_evaluate_graph", None)
     if hook is None:
         return None
-    version, rows, found = hook(selection, dict(params or {}))
-    records = {
+    version, rows, found, state = hook(selection, dict(params or {}))
+    result = SelectionResult(version, MappingProxyType(_records(rows)))
+    return result, Dependencies(*found), state
+
+
+def _records(rows):
+    return {
         identity: (concept, Detail(level), MappingProxyType(values))
         for identity, (concept, level, values) in rows.items()
     }
-    return SelectionResult(version, MappingProxyType(records)), Dependencies(*found)
 
 
 def evaluate(handle, selection, params=None, *, reference=False):
@@ -523,6 +528,8 @@ class Tracked:
     params: MappingProxyType
     result: SelectionResult
     dependencies: Dependencies
+    # A native provider's own state for this result, used by `advance`.
+    native: object = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -532,6 +539,9 @@ class Advance:
     delta: SelectionDelta
     tracked: Tracked
     affected: bool
+    # Native advance only: (nodes evaluated, nodes reused, projections
+    # evaluated, projections reused).
+    work: tuple | None = None
 
 
 def evaluate_tracked(handle, selection, params=None, *, reference=False):
@@ -561,16 +571,22 @@ def _layer_changes(from_version, to_version):
 
 def touched_slots(handle, from_version, to_version):
     """Property slots changed between two versions, across every visible layer."""
-    slots = set()
+    return changes_between(handle, from_version, to_version)[0]
+
+
+def changes_between(handle, from_version, to_version):
+    """(slots written, instances created) between two versions, across every visible layer."""
+    slots, created = set(), set()
     for change in _layer_changes(from_version, to_version):
         try:
             slots.update(handle.changed_properties(change))
+            created.update(handle.created_instances(change))
         except NotThere:
             continue
-    return slots
+    return slots, created
 
 
-def _affects(handle, dependencies, slots):
+def _affects(handle, dependencies, slots, created=()):
     reads, whole = dependencies.reads, dependencies.whole
     concepts = {}
 
@@ -594,7 +610,10 @@ def _affects(handle, dependencies, slots):
             return True
         if any(is_a(record, concept) for concept in dependencies.scans):
             return True
-    return False
+    # A new instance with no slot set still joins every scan of its concept.
+    return any(
+        is_a(record, concept) for record in created for concept in dependencies.scans
+    )
 
 
 def _changed(found):
@@ -634,15 +653,22 @@ def advance(handle, tracked, to_version=None):
 
     When no changed slot meets the tracked dependencies, the result is reused
     and the delta is empty without evaluating the selection again. Otherwise
-    the selection is evaluated at the new version and compared. Providers must
-    report every slot a commit writes; an instance created with no property
-    set at all is not visible to this check.
+    the selection is evaluated at the new version and compared. Providers
+    report every slot a commit writes (`changed_properties`) and every instance
+    it creates (`created_instances`).
+
+    A tracked result from a native provider is advanced natively: only the
+    operator nodes and projections whose read sets the changes meet are
+    evaluated again, and `Advance.work` says how much was reused.
     """
     from_version = tracked.result.version
     to_version = handle.get_version() if to_version is None else to_version
     target = handle.at(to_version)
-    slots = touched_slots(handle, from_version, to_version)
-    if not _affects(target, tracked.dependencies, slots):
+    hook = getattr(target, "_advance_graph", None)
+    if tracked.native is not None and hook is not None:
+        return _advance_native(hook, tracked, from_version)
+    slots, created = changes_between(handle, from_version, to_version)
+    if not _affects(target, tracked.dependencies, slots, created):
         moved = Tracked(
             tracked.selection, tracked.params,
             SelectionResult(to_version, tracked.result.records), tracked.dependencies,
@@ -651,3 +677,26 @@ def advance(handle, tracked, to_version=None):
     fresh = evaluate_tracked(target, tracked.selection, tracked.params)
     change = _diff(tracked.result.records, fresh.result.records, from_version, to_version)
     return Advance(change, fresh, True)
+
+
+def _advance_native(hook, tracked, from_version):
+    affected, version, added, removed, updated, found, state, work = hook(
+        tracked.selection, dict(tracked.params), tracked.native
+    )
+    added, updated = _records(added), _records(updated)
+    records = {
+        identity: entry for identity, entry in tracked.result.records.items()
+        if identity not in removed
+    }
+    records.update(added)
+    records.update(updated)
+    dependencies = tracked.dependencies if found is None else Dependencies(*found)
+    moved = Tracked(
+        tracked.selection, tracked.params,
+        SelectionResult(version, MappingProxyType(records)), dependencies, state,
+    )
+    change = SelectionDelta(
+        from_version, version, MappingProxyType(added), frozenset(removed),
+        MappingProxyType(updated),
+    )
+    return Advance(change, moved, affected, tuple(work))
