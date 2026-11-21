@@ -609,6 +609,65 @@ class LensCases:
         entry = moved.delta.updated[fixture.id("iss_api_timeout")]
         assert entry[2]["priority"] == V(1, T.BIGINT)
 
+    # A provider may evaluate selections natively. Its results and read sets
+    # must equal the reference evaluator's, for every operator.
+
+    def test_native_and_reference_evaluators_agree(self, lens):
+        handle, fixture = lens
+        projects_q = Scan("Project")
+        stream_q = descendants_q(param("stream"))
+        focus_q = changed_components_q(stream_q)
+        selections = [
+            lens_rules(
+                (SUMMARY, projects_q),
+                (FULL, Follow(Where(Follow(projects_q, (into("ProjectDocument", "project"),)),
+                                    eq("role", "brief")), (out("document"),))),
+                (SUMMARY, Where(Follow(projects_q, (into("Task", "project"),)),
+                                Exists((out("parent"),), negate=True))),
+                (SUMMARY, blocking_issues_q()),
+                (SUMMARY, current_decisions_q(projects_q)),
+                (REF, cross_project_q()),
+                (SUMMARY, cross_project_q(equal=True)),
+            ),
+            lens_rules(
+                (FULL, stream_q),
+                (SUMMARY, Except(prerequisites_q(stream_q), stream_q)),
+                (SUMMARY, Intersect((Follow(stream_q, (into("Assignment", "task"),)),
+                                     Scan("Assignment")))),
+                (SUMMARY, Follow(Union((focus_q, dependents_q(focus_q))),
+                                 (into("IssueComponent", "component"), out("issue")), fanout=2)),
+                (REF, requirements_q(focus_q)),
+                (SUMMARY, completed_requests_q(Scan("Document"))),
+            ),
+            lens_rules(
+                (FULL, Scan("Issue")),
+                (FULL, Scan("Task", eq("status", "open"))),
+                (SUMMARY, Follow(param("stream"), (into("Task", "parent"),),
+                                 min_repeat=2, max_repeat=None)),
+                (REF, Ids((fixture.id("atlas"), Param("stream")))),
+            ),
+        ]
+        params = {"stream": fixture.id("release1")}
+        for selection in selections:
+            native = evaluate_tracked(handle, selection, params)
+            reference = evaluate_tracked(handle, selection, params, reference=True)
+            assert native.result.version == reference.result.version
+            assert dict(native.result.records) == dict(reference.result.records)
+            for part in ("reads", "whole", "inward", "scans"):
+                mine, theirs = getattr(native.dependencies, part), getattr(
+                    reference.dependencies, part)
+                if mine != theirs:
+                    def describe(item):
+                        identity = item[0] if isinstance(item, tuple) else item
+                        instance = handle.get_instance(identity)
+                        return (item, instance.get_concept_name(),
+                                instance.get_property_or("name", None))
+                    raise AssertionError((part, [describe(x) for x in sorted(mine - theirs)],
+                                          [describe(x) for x in sorted(theirs - mine)]))
+            pinned = handle.at(native.result.version)
+            assert dict(evaluate(pinned, selection, params).records) == dict(
+                evaluate(pinned, selection, params, reference=True).records)
+
     # Role lenses.
 
     def test_director_lens(self, lens, graph):

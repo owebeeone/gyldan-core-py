@@ -6,10 +6,13 @@ session parameters bound at evaluation. A `Selection` names rules; each rule
 delivers its records at a detail level. The application ontology is never
 known here: concepts and properties are named and resolved in the view.
 
-`evaluate(handle, selection, params)` runs a selection through the public
-provider interface, so it works for every provider and defines the reference
-semantics. Providers may later evaluate the same tree natively. `delta(...)`
-compares a selection's results at two versions of one handle.
+`evaluate(handle, selection, params)` runs a selection. A provider that
+evaluates selections natively offers the private hook `_evaluate_graph`
+(native Shared does, through gyldan/core/graph.h); otherwise, or with
+`reference=True`, the selection runs here through the public provider
+interface, which works for every provider and defines the reference
+semantics. `delta(...)` compares a selection's results at two versions of one
+handle.
 
 Status: first-stage reference implementation for the lens conformance plan
 (dev-docs/LENS_CONFORMANCE_PLAN.md and dev-docs/LENS_QUERY_DESIGN.md in the
@@ -385,6 +388,18 @@ def evaluate_set(handle, node, params=None, _view=None):
     raise NotAcceptable("invalid_set")
 
 
+def _lineage(descriptors, concept_id):
+    """The concept and every concept it extends, from a schema descriptor graph."""
+    found, pending = set(), [concept_id]
+    while pending:
+        current = pending.pop()
+        if current in found or current not in descriptors:
+            continue
+        found.add(current)
+        pending.extend(descriptors[current].parents)
+    return found
+
+
 def _fields(view, identity, detail, summaries):
     if detail is Detail.REF:
         return MappingProxyType({})
@@ -400,7 +415,8 @@ def _fields(view, identity, detail, summaries):
         )
         # Inherited definitions come from ancestor concepts; a definition added
         # to an ancestor changes this projection without touching this concept.
-        view.whole.update(view.handle.schema(concept_id).keys())
+        # The schema graph also reaches reference targets, which do not.
+        view.whole.update(_lineage(view.handle.schema(concept_id), concept_id))
         names = sorted(definitions)
     else:
         names = list(summaries.get(concept.get_property_or("name", None).value, ()))
@@ -412,8 +428,27 @@ def _fields(view, identity, detail, summaries):
     return MappingProxyType(values)
 
 
-def evaluate(handle, selection, params=None):
-    """Evaluate every rule; a record reached by several rules keeps its highest detail."""
+def _native(handle, selection, params):
+    """Evaluate through the provider's native hook, or None when it has none."""
+    hook = getattr(handle, "_evaluate_graph", None)
+    if hook is None:
+        return None
+    version, rows, found = hook(selection, dict(params or {}))
+    records = {
+        identity: (concept, Detail(level), MappingProxyType(values))
+        for identity, (concept, level, values) in rows.items()
+    }
+    return SelectionResult(version, MappingProxyType(records)), Dependencies(*found)
+
+
+def evaluate(handle, selection, params=None, *, reference=False):
+    """Evaluate every rule; a record reached by several rules keeps its highest detail.
+
+    With `reference=True` the selection runs through the public provider
+    interface even when the provider can evaluate it natively.
+    """
+    if not reference and (native := _native(handle, selection, params)) is not None:
+        return native[0]
     return _evaluate(_View(handle, dict(params or {})), selection)
 
 
@@ -435,14 +470,14 @@ def _evaluate(view, selection):
     return SelectionResult(handle.get_version(), MappingProxyType(records))
 
 
-def delta(handle, selection, from_version, to_version, params=None):
+def delta(handle, selection, from_version, to_version, params=None, *, reference=False):
     """Records added, removed and updated between two versions of `handle`.
 
     A record is updated when its detail level or any projected value differs.
     Both versions are evaluated in full; history is always queryable.
     """
-    before = evaluate(handle.at(from_version), selection, params).records
-    after = evaluate(handle.at(to_version), selection, params).records
+    before = evaluate(handle.at(from_version), selection, params, reference=reference).records
+    after = evaluate(handle.at(to_version), selection, params, reference=reference).records
     return _diff(before, after, from_version, to_version)
 
 
@@ -499,9 +534,11 @@ class Advance:
     affected: bool
 
 
-def evaluate_tracked(handle, selection, params=None):
+def evaluate_tracked(handle, selection, params=None, *, reference=False):
     """Evaluate a selection and record what it depended on."""
     params = MappingProxyType(dict(params or {}))
+    if not reference and (native := _native(handle, selection, params)) is not None:
+        return Tracked(selection, params, *native)
     view = _View(handle, dict(params))
     result = _evaluate(view, selection)
     dependencies = Dependencies(
