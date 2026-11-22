@@ -11,7 +11,8 @@ See dev-docs/LENS_CONFORMANCE_PLAN.md in the workspace root.
 
 import pytest
 
-from gyldan_core import Condition, LayerChange, Look, Version
+from gyldan_core import Condition, LayerChange, Look, NotThere, Version
+from gyldan_core import HandleEnum as Mode
 from gyldan_core import PropertyType as T
 from gyldan_core import PropertyValue as V
 from gyldan_core import Test as Predicate
@@ -632,6 +633,139 @@ class LensCases:
         assert moved.affected
         assert set(moved.delta.added) == {bare}
         assert moved.delta.added[bare][2] == {}
+
+    # Delivery: each record carries its latest change per layer, an edit
+    # precondition for the client, and the rules that reached it.
+
+    @staticmethod
+    def latest_changes(handle, identity):
+        """The oracle: the last entry of the record's history in each layer."""
+        found = []
+        for layer in handle.get_version().layers:
+            try:
+                history = handle.history(identity, layer_uuid=layer.handle_uuid)
+            except NotThere:
+                continue
+            if history:
+                found.append(history[-1])
+        return tuple(found)
+
+    def test_each_record_carries_its_latest_changes_and_rules(self, lens, graph):
+        handle, fixture = lens
+        focus = changed_components(graph, {"paginate"})
+        issues = issues_on(graph, focus)
+        assert focus and issues
+        self.change(handle, fixture.id(sorted(issues)[0]), title=V("Retitled", T.STRING))
+        focus_q = changed_components_q(param("task"))
+        selection = lens_rules(
+            (FULL, focus_q), (SUMMARY, issues_on_q(focus_q)), (REF, Scan("Component")),
+        )
+        result = evaluate(handle, selection, {"task": fixture.id("paginate")})
+        components = {
+            fixture.name_of(identity) for identity in evaluate_set(handle, Scan("Component"))
+        }
+        expected_rules = {}
+        for name in components:
+            expected_rules[name] = (("r0",) if name in focus else ()) + ("r2",)
+        for name in issues:
+            expected_rules[name] = ("r1",)
+        assert {
+            fixture.name_of(identity): record.rules for identity, record in result.records.items()
+        } == expected_rules
+        for identity, record in result.records.items():
+            if record.detail is REF:
+                assert record.changes == ()
+            else:
+                assert record.changes == self.latest_changes(handle, identity)
+                assert record.changes
+        retitled = result.records[fixture.id(sorted(issues)[0])]
+        assert retitled.changes == (handle.get_version().layers[0],)
+
+    def test_a_write_outside_the_projection_moves_the_latest_change(self, lens):
+        handle, fixture = lens
+        summary, reference = fixture.id("iss_ui_flicker"), fixture.id("iss_api_timeout")
+        selection = lens_rules((SUMMARY, Ids((summary,))), (REF, Ids((reference,))))
+        tracked = evaluate_tracked(handle, selection)
+        start = handle.get_version()
+        # `project` is not among the Issue summary fields.
+        self.change(handle, summary, project=None)
+        self.change(handle, reference, title=V("Timeout, again", T.STRING))
+        found = delta(handle, selection, start, handle.get_version())
+        moved = advance(handle, tracked)
+        for change in (found, moved.delta):
+            assert set(change.updated) == {summary}
+            assert not change.added and not change.removed
+            record = change.updated[summary]
+            assert record.values == tracked.result.records[summary].values
+            assert record.changes == self.latest_changes(handle, summary)
+            assert record.changes != tracked.result.records[summary].changes
+        assert dict(moved.tracked.result.records) == dict(
+            evaluate(handle, selection).records)
+
+    def test_leaving_the_focus_rule_changes_the_rules(self, lens, graph):
+        handle, fixture = lens
+        assert "auth" not in changed_components(graph, {"paginate"})
+        selection = lens_rules(
+            (FULL, changed_components_q(param("task"))), (SUMMARY, Scan("Component")),
+        )
+        params = {"task": fixture.id("paginate")}
+        auth = fixture.id("auth")
+        tracked = evaluate_tracked(handle, selection, params)
+        assert tracked.result.records[auth].rules == ("r1",)
+
+        def step(change):
+            nonlocal tracked
+            start = tracked.result.version
+            change()
+            full = delta(handle, selection, start, handle.get_version(), params)
+            moved = advance(handle, tracked)
+            assert dict(moved.delta.updated) == dict(full.updated)
+            assert dict(moved.delta.added) == dict(full.added)
+            assert moved.delta.removed == full.removed
+            assert dict(moved.tracked.result.records) == dict(
+                evaluate(handle, selection, params).records)
+            tracked = moved.tracked
+            return full
+
+        link = None
+
+        def enter():
+            nonlocal link
+            link = self.create(
+                handle, fixture, "TaskComponent",
+                task=V(fixture.id("paginate"), T.CONCEPT_INSTANCE),
+                component=V(auth, T.CONCEPT_INSTANCE), effect=V("changes", T.STRING),
+            )
+
+        entered = step(enter)
+        assert set(entered.updated) == {auth}
+        assert entered.updated[auth].rules == ("r0", "r1")
+        assert entered.updated[auth].detail is FULL
+
+        left = step(lambda: self.change(handle, link, effect=V("uses", T.STRING)))
+        assert set(left.updated) == {auth}
+        assert not left.removed
+        assert left.updated[auth].rules == ("r1",)
+        assert left.updated[auth].detail is SUMMARY
+
+    def test_latest_changes_follow_the_view_layers(self, lens):
+        handle, fixture = lens
+        issue = fixture.id("iss_ui_flicker")
+        root_change = handle.history(issue)[-1]
+        child = handle.create_handle(Mode.OVERLAY)
+        child.start_transaction()
+        child.get_instance(issue).set_property("title", V("Flicker in the child", T.STRING))
+        child_number = child.commit()
+        child_layer = child.get_version().layers[0].handle_uuid
+        selection = lens_rules((FULL, Ids((issue,))))
+        expected = tuple(
+            change for layer in child.get_version().layers
+            for change in (LayerChange(child_layer, child_number), root_change)
+            if change.handle_uuid == layer.handle_uuid
+        )
+        assert len(expected) == 2
+        assert evaluate(child, selection).records[issue].changes == expected
+        assert evaluate(handle, selection).records[issue].changes == (root_change,)
 
     # A provider may evaluate selections natively. Its results and read sets
     # must equal the reference evaluator's, for every operator.

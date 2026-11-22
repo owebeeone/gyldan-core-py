@@ -23,10 +23,11 @@ import asyncio
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
+from typing import NamedTuple
 
 from .conditions import Condition, Test
 from .errors import NotAcceptable, NotThere
-from .values import PropertyType, PropertyValue
+from .values import LayerChange, PropertyType, PropertyValue
 
 __all__ = [
     "Advance",
@@ -46,6 +47,7 @@ __all__ = [
     "Ids",
     "Intersect",
     "Param",
+    "Record",
     "Rule",
     "Scan",
     "Selection",
@@ -203,9 +205,27 @@ class Selection:
 Predicate = Condition | Exists | Compare
 
 
+class Record(NamedTuple):
+    """One delivered record.
+
+    `values` are the projected fields. `changes` are the record's last change
+    in each layer of the view that changed it, in the view's layer order: a
+    client's edit precondition. A `REF` delivery carries no values and no
+    changes. `rules` names the rules that reached the record, in selection
+    order, so a client can tell a record leaving its focus rule from one whose
+    values changed.
+    """
+
+    concept: str
+    detail: "Detail"
+    values: MappingProxyType
+    changes: tuple = ()
+    rules: tuple = ()
+
+
 @dataclass(frozen=True)
 class SelectionResult:
-    """Selected records: identity -> (concept identity, detail, projected values)."""
+    """Selected records: identity -> `Record`."""
 
     version: object
     records: MappingProxyType
@@ -429,6 +449,21 @@ def _fields(view, identity, detail, summaries):
     return MappingProxyType(values)
 
 
+def _changes(view, identity, detail):
+    """The record's last change in each layer of the view, in layer order."""
+    if detail is Detail.REF:
+        return ()
+    # Any write to the record moves its latest change.
+    view.whole.add(identity)
+    found = []
+    for layer in view.handle.get_version().layers:
+        try:
+            found.append(view.handle.last_change_number(identity, layer_uuid=layer.handle_uuid))
+        except NotThere:
+            continue
+    return tuple(found)
+
+
 def _native(handle, selection, params):
     """Evaluate through the provider's native hook, or None when it has none."""
     hook = getattr(handle, "_evaluate_graph", None)
@@ -441,8 +476,11 @@ def _native(handle, selection, params):
 
 def _records(rows):
     return {
-        identity: (concept, Detail(level), MappingProxyType(values))
-        for identity, (concept, level, values) in rows.items()
+        identity: Record(
+            concept, Detail(level), MappingProxyType(values),
+            tuple(LayerChange(layer, number) for layer, number in changes), tuple(rules),
+        )
+        for identity, (concept, level, values, changes, rules) in rows.items()
     }
 
 
@@ -459,16 +497,19 @@ def evaluate(handle, selection, params=None, *, reference=False):
 
 def _evaluate(view, selection):
     handle = view.handle
-    detail = {}
+    detail, rules = {}, {}
     for rule in selection.rules:
         for identity in evaluate_set(handle, rule.set, _view=view):
             if identity not in detail or rule.detail.value > detail[identity].value:
                 detail[identity] = rule.detail
+            rules.setdefault(identity, []).append(rule.name)
     records = {
-        identity: (
+        identity: Record(
             view.concept_of(identity),
             level,
             _fields(view, identity, level, selection.summaries),
+            _changes(view, identity, level),
+            tuple(rules[identity]),
         )
         for identity, level in detail.items()
     }
@@ -478,7 +519,8 @@ def _evaluate(view, selection):
 def delta(handle, selection, from_version, to_version, params=None, *, reference=False):
     """Records added, removed and updated between two versions of `handle`.
 
-    A record is updated when its detail level or any projected value differs.
+    A record is updated when its detail level, any projected value, its latest
+    changes or the rules reaching it differ.
     Both versions are evaluated in full; history is always queryable.
     """
     before = evaluate(handle.at(from_version), selection, params, reference=reference).records
@@ -561,8 +603,6 @@ def evaluate_tracked(handle, selection, params=None, *, reference=False):
 def _layer_changes(from_version, to_version):
     """Every (handle, change number) committed after `from_version` up to `to_version`."""
     start = {layer.handle_uuid: layer.change_number for layer in from_version.layers}
-    from .values import LayerChange
-
     for layer in to_version.layers:
         first = start.get(layer.handle_uuid, -1) + 1
         for number in range(first, layer.change_number + 1):
