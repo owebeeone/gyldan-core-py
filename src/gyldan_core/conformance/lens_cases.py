@@ -1,5 +1,9 @@
 """Lens conformance cases. Supply the single storage_factory fixture.
 
+A provider whose fixture build is slow may instead override `lens` to return
+a root handle and the `LensFixture` already built in it, provided each case
+gets its own storage.
+
 Shape cases check that the lens fixture builds and reads back through today's
 provider API. Scenario cases run graph selections (`gyldan_core.graph`) against
 the provider and compare their results and deltas with `LensGraph`, an oracle
