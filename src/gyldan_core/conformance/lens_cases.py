@@ -245,6 +245,98 @@ def lens_rules(*parts):
 FULL, SUMMARY, REF = Detail.FULL, Detail.SUMMARY, Detail.REF
 
 
+# Role lenses. Each returns the oracle's {name: detail}, the selection, and
+# its parameters by fixture name; fixture_params turns those into identities.
+
+
+def fixture_params(fixture, params):
+    return {key: fixture.id(name) for key, name in params.items()}
+
+
+def director_lens(graph):
+    projects = graph.names("Project")
+    links = graph.into(projects, "ProjectDocument", "project")
+    top_tasks = {
+        task for task in graph.into(projects, "Task", "project")
+        if graph.value(task, "parent") is None
+    }
+    expected = merge_detail(
+        at("summary", projects),
+        at("full", graph.out(graph.where(links, "role", "brief"), "document")),
+        at("summary", graph.out(graph.where(links, "role", "primary"), "document")),
+        at("summary", top_tasks),
+        at("summary", blocking_issues(graph)),
+        at("summary", current_decisions(graph, projects)),
+        at("summary", cross_project_dependencies(graph)),
+    )
+    projects_q = Scan("Project")
+    links_q = Follow(projects_q, (into("ProjectDocument", "project"),))
+    selection = lens_rules(
+        (SUMMARY, projects_q),
+        (FULL, Follow(Where(links_q, eq("role", "brief")), (out("document"),))),
+        (SUMMARY, Follow(Where(links_q, eq("role", "primary")), (out("document"),))),
+        (SUMMARY, Where(Follow(projects_q, (into("Task", "project"),)),
+                        Exists((out("parent"),), negate=True))),
+        (SUMMARY, blocking_issues_q()),
+        (SUMMARY, current_decisions_q(projects_q)),
+        (SUMMARY, cross_project_q()),
+    )
+    return expected, selection, {}
+
+
+def manager_lens(graph, stream="release1"):
+    tasks = descendants(graph, {stream})
+    focus = changed_components(graph, tasks)
+    impact = focus | dependents(graph, focus)
+    expected = merge_detail(
+        at("full", tasks),
+        at("summary", prerequisites(graph, tasks) - tasks),
+        at("summary", graph.into(tasks, "Assignment", "task")),
+        at("summary", issues_on(graph, impact)),
+        at("summary", requirements_of(graph, focus)),
+        at("summary", graph.out({stream}, "project")),
+    )
+    stream_q = descendants_q(param("stream"))
+    focus_q = changed_components_q(stream_q)
+    selection = lens_rules(
+        (FULL, stream_q),
+        (SUMMARY, Except(prerequisites_q(stream_q), stream_q)),
+        (SUMMARY, Follow(stream_q, (into("Assignment", "task"),))),
+        (SUMMARY, issues_on_q(Union((focus_q, dependents_q(focus_q))))),
+        (SUMMARY, requirements_q(focus_q)),
+        (SUMMARY, Follow(param("stream"), (out("project"),))),
+    )
+    return expected, selection, {"stream": stream}
+
+
+def reviewer_lens(graph, agent="agent_a"):
+    own = graph.where(graph.names("ReviewRequest"), "reviewer", agent)
+    task = graph.out(own, "task")
+    candidate = graph.out(own, "candidate")
+    done = completed_requests(graph, candidate)
+    reports = graph.into(done, "ReviewReport", "request")
+    expected = merge_detail(
+        at("full", own | task | candidate | done | reports),
+        at("full", graph.into(reports, "Finding", "report")),
+        at("full", requirements_of(graph, changed_components(graph, task))),
+        at("summary", prerequisites(graph, task)),
+        at("ref", graph.out(task, "project")),
+    )
+    own_q = Follow(param("agent"), (into("ReviewRequest", "reviewer"),))
+    task_q = Follow(own_q, (out("task"),))
+    candidate_q = Follow(own_q, (out("candidate"),))
+    done_q = completed_requests_q(candidate_q)
+    reports_q = Follow(done_q, (into("ReviewReport", "request"),))
+    selection = lens_rules(
+        (FULL, Union((own_q, task_q, candidate_q, done_q, reports_q))),
+        (FULL, Follow(reports_q, (into("Finding", "report"),))),
+        (FULL, requirements_q(changed_components_q(task_q))),
+        (SUMMARY, prerequisites_q(task_q)),
+        (REF, Follow(task_q, (out("project"),))),
+    )
+    return expected, selection, {"agent": agent}
+
+
 def _version_text(version):
     return ";".join(f"{layer.handle_uuid}:{layer.change_number}" for layer in version.layers)
 
@@ -834,21 +926,7 @@ class LensCases:
 
     def test_director_lens(self, lens, graph):
         handle, fixture = lens
-        projects = graph.names("Project")
-        links = graph.into(projects, "ProjectDocument", "project")
-        top_tasks = {
-            task for task in graph.into(projects, "Task", "project")
-            if graph.value(task, "parent") is None
-        }
-        expected = merge_detail(
-            at("summary", projects),
-            at("full", graph.out(graph.where(links, "role", "brief"), "document")),
-            at("summary", graph.out(graph.where(links, "role", "primary"), "document")),
-            at("summary", top_tasks),
-            at("summary", blocking_issues(graph)),
-            at("summary", current_decisions(graph, projects)),
-            at("summary", cross_project_dependencies(graph)),
-        )
+        expected, selection, _ = director_lens(graph)
         assert expected == {
             "atlas": "summary", "borealis": "summary",
             "doc_brief": "full", "doc_arch": "summary",
@@ -856,85 +934,28 @@ class LensCases:
             "iss_login_block": "summary", "dec_cursor": "summary",
             "tdep_paginate_bsync": "summary",
         }
-
-        projects_q = Scan("Project")
-        links_q = Follow(projects_q, (into("ProjectDocument", "project"),))
-        selection = lens_rules(
-            (SUMMARY, projects_q),
-            (FULL, Follow(Where(links_q, eq("role", "brief")), (out("document"),))),
-            (SUMMARY, Follow(Where(links_q, eq("role", "primary")), (out("document"),))),
-            (SUMMARY, Where(Follow(projects_q, (into("Task", "project"),)),
-                            Exists((out("parent"),), negate=True))),
-            (SUMMARY, blocking_issues_q()),
-            (SUMMARY, current_decisions_q(projects_q)),
-            (SUMMARY, cross_project_q()),
-        )
         assert self.details(fixture, evaluate(handle, selection)) == expected
 
     def test_manager_lens(self, lens, graph):
         handle, fixture = lens
-        stream = descendants(graph, {"release1"})
-        assert stream == {"release1", "paginate", "login_form", "index_store"}
-        focus = changed_components(graph, stream)
-        impact = focus | dependents(graph, focus)
-        expected = merge_detail(
-            at("full", stream),
-            at("summary", prerequisites(graph, stream) - stream),
-            at("summary", graph.into(stream, "Assignment", "task")),
-            at("summary", issues_on(graph, impact)),
-            at("summary", requirements_of(graph, focus)),
-            at("summary", {"atlas"}),
-        )
+        assert descendants(graph, {"release1"}) == {
+            "release1", "paginate", "login_form", "index_store"}
+        expected, selection, params = manager_lens(graph)
         assert "iss_auth_expiry" not in expected
         assert len(expected) == 20
-
-        stream_q = descendants_q(param("stream"))
-        focus_q = changed_components_q(stream_q)
-        selection = lens_rules(
-            (FULL, stream_q),
-            (SUMMARY, Except(prerequisites_q(stream_q), stream_q)),
-            (SUMMARY, Follow(stream_q, (into("Assignment", "task"),))),
-            (SUMMARY, issues_on_q(Union((focus_q, dependents_q(focus_q))))),
-            (SUMMARY, requirements_q(focus_q)),
-            (SUMMARY, Follow(param("stream"), (out("project"),))),
-        )
-        result = evaluate(handle, selection, {"stream": fixture.id("release1")})
+        result = evaluate(handle, selection, fixture_params(fixture, params))
         assert self.details(fixture, result) == expected
 
     def test_reviewer_lens(self, lens, graph):
         handle, fixture = lens
-        own = graph.where(graph.names("ReviewRequest"), "reviewer", "agent_a")
-        task = graph.out(own, "task")
-        candidate = graph.out(own, "candidate")
-        done = completed_requests(graph, candidate)
-        reports = graph.into(done, "ReviewReport", "request")
-        expected = merge_detail(
-            at("full", own | task | candidate | done | reports),
-            at("full", graph.into(reports, "Finding", "report")),
-            at("full", requirements_of(graph, changed_components(graph, task))),
-            at("summary", prerequisites(graph, task)),
-            at("ref", graph.out(task, "project")),
-        )
+        expected, selection, params = reviewer_lens(graph)
         assert expected == {
             "rr_a": "full", "paginate": "full", "doc_spec": "full",
             "rr_prev": "full", "rep_prev": "full",
             "find_page_size": "full", "find_wording": "full",
             "req_fast_pages": "full", "b_sync": "summary", "atlas": "ref",
         }
-
-        own_q = Follow(param("agent"), (into("ReviewRequest", "reviewer"),))
-        task_q = Follow(own_q, (out("task"),))
-        candidate_q = Follow(own_q, (out("candidate"),))
-        done_q = completed_requests_q(candidate_q)
-        reports_q = Follow(done_q, (into("ReviewReport", "request"),))
-        selection = lens_rules(
-            (FULL, Union((own_q, task_q, candidate_q, done_q, reports_q))),
-            (FULL, Follow(reports_q, (into("Finding", "report"),))),
-            (FULL, requirements_q(changed_components_q(task_q))),
-            (SUMMARY, prerequisites_q(task_q)),
-            (REF, Follow(task_q, (out("project"),))),
-        )
-        result = evaluate(handle, selection, {"agent": fixture.id("agent_a")})
+        result = evaluate(handle, selection, fixture_params(fixture, params))
         assert self.details(fixture, result) == expected
 
     def test_adjudicator_lens(self, lens, graph):
