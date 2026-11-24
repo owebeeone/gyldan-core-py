@@ -1,7 +1,7 @@
 """Provider ABCs. No storage implementation or backend discovery lives here."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -21,6 +21,14 @@ from .values import (
 
 if TYPE_CHECKING:
     from gyldan_validator import Rule
+
+    from .migrations import (
+        MigrationAssessment,
+        MigrationProposal,
+        MigrationReportRow,
+        MigrationRunner,
+        PreparedMigration,
+    )
 
 
 @dataclass(frozen=True)
@@ -160,6 +168,14 @@ class QueryCursor(ABC):
 
 
 class Handle(ABC):
+    @abstractmethod
+    def set_migration_runner(self, runner: "MigrationRunner | None") -> None: ...
+    @abstractmethod
+    def prepare_schema_change(self, proposal: "MigrationProposal") -> "PreparedMigration": ...
+    @abstractmethod
+    def check_migrations(
+        self, prepared: "PreparedMigration", report: "Callable[[MigrationReportRow], bool]"
+    ) -> "MigrationAssessment": ...
     @abstractmethod
     def database_identity(self) -> DatabaseIdentity: ...
     @abstractmethod

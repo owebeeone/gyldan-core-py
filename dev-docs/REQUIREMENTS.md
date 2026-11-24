@@ -355,6 +355,27 @@ counterpart of [gyldan-core](../../gyldan-core/dev-docs/REQUIREMENTS.md).
   and empty leaf properties are refused on construction, including in otherwise
   unused branches. Stored NaN values remain permitted and fail numeric matches.
 
+## Migration preparation and assessment
+
+- **PYC-46.** An idle handle configures an endpoint-scoped
+  `MigrationRunner` or clears it with `None`. It accepts a normalized
+  `MigrationProposal` and issues a `PreparedMigration` holding committed
+  read captures. `check_migrations(prepared, report)` assesses those
+  captures with immutable source and detached target views. Preparation
+  and assessment create no transaction, model writes or journal records.
+- **PYC-47.** The provider delivers one `MigrationReportRow` per finding
+  and counts the delivered row before obeying a stop request. A stopped
+  scan returns an incomplete, ineligible `MigrationAssessment`. A complete
+  assessment with zero blocking rows is eligible. The issuing provider
+  validates the opaque capture and endpoint identities.
+- **PYC-48.** The Python types and canonical evidence digests match the
+  [migration contract](../../dev-docs/MIGRATION_CONTRACT.md#3-stored-vocabulary-and-canonical-identity).
+  Values and keys preserve their types, and provider callbacks retain their
+  synchronous mutation guard while executing user Python.
+  `MigrationFailed` extends `NotAcceptable` and preserves migration, handle,
+  record and phase context together with the underlying Python cause.
+  `SchemaChanged` extends `NotAllowed`.
+
 ## Interface
 
 Module `gyldan_core`.
