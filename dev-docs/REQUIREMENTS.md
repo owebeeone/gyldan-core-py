@@ -376,6 +376,18 @@ counterpart of [gyldan-core](../../gyldan-core/dev-docs/REQUIREMENTS.md).
   record and phase context together with the underlying Python cause.
   `SchemaChanged` extends `NotAllowed`.
 
+- **PYC-49.** `transaction_info()` reports the provider's active
+  transaction attempt, origin, committed base, logical revision and
+  rollback-only state. An idle endpoint returns `None`. An explicit start
+  adopts an active migration-read attempt on the same endpoint. Installing the
+  migration vocabulary and explicit `ensure_migrated(instance_id)` each
+  require an active transaction.
+- **PYC-50.** Instance, property and cursor metadata identify affected
+  concepts through `QueryMetadata.migration_aware`. Their class metadata
+  describes the effective migration schema. A metadata-only description can
+  resolve that graph without enlisting a writer. A property read uses the
+  applicable live or captured mode when conversion is needed.
+
 ## Interface
 
 Module `gyldan_core`.

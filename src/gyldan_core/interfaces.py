@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         MigrationReportRow,
         MigrationRunner,
         PreparedMigration,
+        TransactionInfo,
     )
 
 
@@ -66,6 +67,7 @@ class QueryMetadata:
     class_schema_view: Version
     descriptors: Mapping[str, ConceptDescriptor]
     class_available: bool
+    migration_aware: bool = False
 
 
 class DatabaseIdentity:
@@ -168,6 +170,12 @@ class QueryCursor(ABC):
 
 
 class Handle(ABC):
+    @abstractmethod
+    def transaction_info(self) -> "TransactionInfo | None": ...
+    @abstractmethod
+    def install_migrations(self) -> None: ...
+    @abstractmethod
+    def ensure_migrated(self, instance_id: str) -> bool: ...
     @abstractmethod
     def set_migration_runner(self, runner: "MigrationRunner | None") -> None: ...
     @abstractmethod

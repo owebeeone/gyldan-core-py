@@ -26,7 +26,7 @@ from types import MappingProxyType
 from typing import NamedTuple
 
 from .conditions import Condition, Test
-from .errors import NotAcceptable, NotThere
+from .errors import MigrationFailed, NotAcceptable, NotThere
 from .values import LayerChange, PropertyType, PropertyValue
 
 __all__ = [
@@ -278,7 +278,13 @@ class _View:
             try:
                 instance = self.handle.get_instance(identity)
                 self._values[key] = instance.get_property_or(prop, None)
-            except (NotThere, NotAcceptable):
+            except (NotThere, NotAcceptable) as error:
+                if (
+                    isinstance(error, MigrationFailed)
+                    or error.reason.startswith("migration_")
+                    or error.reason in {"invalid_migration", "invalid_migration_result"}
+                ):
+                    raise
                 self._values[key] = None
         return self._values[key]
 

@@ -42,6 +42,22 @@ The snapshot's `Version` names the committed base; pending identity is carried
 by `QueryView`, not invented as a historical change number. Existing historical
 `at` behavior and the unresolved cross-layer history ordering are unchanged.
 
+## Live migration objects
+
+`describe_instance(id)` describes the active class schema without starting
+a migration transaction. `QueryMetadata.migration_aware` identifies instances
+of an actual concept with a visible applicable migration, including an
+inherited transition. Affected metadata carries the effective class schema at
+its captured identity. Ordinary pending schema edits use the starting
+committed class rules above.
+
+A migration-aware value read can enlist or reuse the endpoint's transaction.
+`transaction_info()` exposes its authority, and `ensure_migrated(id)`
+materializes in the existing caller transaction. A committed-only read can
+evaluate in its own capture. Python uses this metadata to rebind existing live
+objects and retained compatible collections when their effective definitions
+change.
+
 ## Property validators
 
 `define_property` accepts an optional keyword-only `validator` rule. The
