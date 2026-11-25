@@ -27,7 +27,7 @@ from typing import NamedTuple
 
 from .conditions import Condition, Test
 from .errors import MigrationFailed, NotAcceptable, NotThere
-from .values import LayerChange, PropertyType, PropertyValue
+from .values import ROOT_CONCEPT_ID, LayerChange, PropertyType, PropertyValue
 
 __all__ = [
     "Advance",
@@ -648,9 +648,28 @@ def _affects(handle, dependencies, slots, created=()):
         concept = concept_of(identity)
         return concept is not None and handle.concept_is_a(concept, ancestor)
 
+    def migration_affects(subject):
+        searched = dependencies.scans | {concept for concept, _ in dependencies.inward}
+        return (
+            any(
+                handle.concept_is_a(concept, subject)
+                or handle.concept_is_a(subject, concept)
+                for concept in searched
+            )
+            or any(is_a(identity, subject) for identity, _ in reads)
+            or any(is_a(identity, subject) for identity in whole)
+        )
+
     for slot in slots:
         record, prop = slot.record_id, slot.property_name
         if (record, prop) in reads or record in whole:
+            return True
+        # Publishing a head can change effective values before any records are written.
+        if (
+            prop == "migration_head"
+            and concept_of(record) == ROOT_CONCEPT_ID
+            and migration_affects(record)
+        ):
             return True
         if any(prop == wanted and is_a(record, concept) for concept, wanted in dependencies.inward):
             return True
