@@ -387,6 +387,10 @@ counterpart of [gyldan-core](../../gyldan-core/dev-docs/REQUIREMENTS.md).
   describes the effective migration schema. A metadata-only description can
   resolve that graph without enlisting a writer. A property read uses the
   applicable live or captured mode when conversion is needed.
+- **PYC-51.** `stage_schema_change(expected_attempt, prepared, assessment)`
+  verifies the caller's active attempt and opaque provider authority. The
+  provider stages the schema and its exact-definition Migration record in
+  that attempt. The caller owns commit or rollback.
 
 ## Interface
 

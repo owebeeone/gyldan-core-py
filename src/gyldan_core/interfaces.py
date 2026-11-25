@@ -185,6 +185,13 @@ class Handle(ABC):
         self, prepared: "PreparedMigration", report: "Callable[[MigrationReportRow], bool]"
     ) -> "MigrationAssessment": ...
     @abstractmethod
+    def stage_schema_change(
+        self,
+        expected_attempt: str,
+        prepared: "PreparedMigration",
+        assessment: "MigrationAssessment",
+    ) -> None: ...
+    @abstractmethod
     def database_identity(self) -> DatabaseIdentity: ...
     @abstractmethod
     def in_transaction(self) -> bool: ...
