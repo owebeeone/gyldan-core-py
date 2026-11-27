@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .conditions import Condition
+from .query import SortTerm
 from .values import (
     AllKeysEnum,
     HandleEnum,
@@ -237,7 +238,9 @@ class Handle(ABC):
     @abstractmethod
     def instances_of(self, concept_id: str) -> QueryCursor: ...
     @abstractmethod
-    def find(self, concept_id: str, condition: Condition) -> QueryCursor: ...
+    def find(
+        self, concept_id: str, condition: Condition, *, order: tuple[SortTerm, ...] = ()
+    ) -> QueryCursor: ...
     @abstractmethod
     def get_store_property(self, property_name: str) -> PropertyValue: ...
     @abstractmethod

@@ -5,7 +5,9 @@ import random
 
 import pytest
 
-from gyldan_core import Bound, Condition, HandleEnum, Look, PropertyKey, QueryKey
+from gyldan_core import (
+    Bound, Condition, HandleEnum, Look, NotAcceptable, PropertyKey, QueryKey, SortTerm,
+)
 from gyldan_core import PropertyType as T
 from gyldan_core import PropertyValue as V
 from gyldan_core import Test as Predicate
@@ -14,6 +16,60 @@ from .cases import _world
 
 
 class QueryCases:
+    def test_ordered_queries_capture_values_and_break_ties_by_identity(self, storage_factory):
+        _, root, concept_id, _ = _world(storage_factory)
+        root.start_transaction()
+        concept = root.get_instance(concept_id)
+        concept.define_property("rank", T.NUMBER, False, V(50, T.NUMBER))
+        concept.define_property("title", T.STRING, False)
+        concept.define_property("flag", T.BOOLEAN, False)
+        concept.define_property("reference", T.CONCEPT_INSTANCE, False)
+        root.commit()
+        values = (
+            (None, "z"), (math.nan, "a"), (2**53, "é"),
+            (float(2**53), "é"), (2**53 + 1, "a"),
+            (-math.inf, "a"), (math.inf, "a"),
+        )
+        root.start_transaction()
+        rows = []
+        concept = root.get_instance(concept_id)
+        for index, (rank, title) in enumerate(values):
+            identity = concept.create_instance()
+            row = root.get_instance(identity)
+            row.set_property("title", V(title, T.STRING))
+            if index < 2:
+                row.set_property("flag", V(index == 0, T.BOOLEAN))
+            if rank is not None:
+                row.set_property("rank", V(rank, T.NUMBER))
+            rows.append(identity)
+        root.commit()
+        missing = [rows[1], rows[0]]
+        equal = sorted(rows[2:4])
+        present = [rows[6], rows[4], *equal, rows[5]]
+        condition = Condition.leaf("title", Look.single_value(), Predicate.exists())
+        order = (SortTerm("rank", descending=True), SortTerm("title"))
+
+        def found(handle, order=order):
+            cursor = handle.find(concept_id, condition, order=order)
+            return [instance.get_instance_id() for instance in cursor]
+
+        assert found(root) == present + missing
+        assert found(root, (SortTerm("rank", True, "first"), SortTerm("title"))) == (
+            missing + present
+        )
+        assert found(root, (SortTerm("flag"),)) == [rows[1], rows[0], *sorted(rows[2:])]
+        fixed = root.at(root.get_version())
+        retained = root.find(concept_id, condition, order=order)
+        root.start_transaction()
+        root.get_instance(rows[0]).set_property("rank", V(math.inf, T.NUMBER))
+        assert found(root) == [rows[6], rows[0], *present[1:], rows[1]]
+        assert found(fixed) == present + missing
+        assert [row.get_instance_id() for row in retained] == present + missing
+        root.rollback()
+        assert found(root) == present + missing
+        with pytest.raises(NotAcceptable, match="invalid_query_order"):
+            root.find(concept_id, Condition.any_of(), order=(SortTerm("reference"),))
+
     @pytest.mark.parametrize("seed", [28417, 97103])
     def test_random_queries_during_layered_transactions(self, storage_factory, seed):
         """Open transactions, merges, tombstones, frozen views and mixed values.
