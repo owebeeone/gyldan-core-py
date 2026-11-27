@@ -15,6 +15,12 @@ class HandleEnum(Enum):
     OVERLAY = "overlay"
 
 
+def _validate_tree_layout(bplus_node_size: int, radix_node_size: int) -> None:
+    if any(type(size) is not int or size not in (8, 64)
+           for size in (bplus_node_size, radix_node_size)):
+        raise NotAcceptable("invalid_tree_layout")
+
+
 class PropertyType(Enum):
     STRING = "string"
     NUMBER = "number"

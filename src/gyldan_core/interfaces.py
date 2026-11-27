@@ -293,7 +293,8 @@ class Handle(ABC):
     ) -> Iterator["Handle"]: ...
     @abstractmethod
     def create_handle(
-        self, mode: HandleEnum, *, parents: tuple["Handle", ...] = ()
+        self, mode: HandleEnum, *, parents: tuple["Handle", ...] = (),
+        bplus_node_size: int = 8, radix_node_size: int = 64,
     ) -> "Handle": ...
     @abstractmethod
     def merge(self, *, parent: "Handle | None" = None) -> int: ...
