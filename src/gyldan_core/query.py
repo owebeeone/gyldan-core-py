@@ -46,7 +46,7 @@ class SortTerm:
 def _query_order(order):
     if type(order) is not tuple or any(not isinstance(term, SortTerm) for term in order):
         raise NotAcceptable("invalid_query_order")
-    return order
+    return tuple(SortTerm(term.property_name, term.descending, term.missing) for term in order)
 
 
 @dataclass(frozen=True)

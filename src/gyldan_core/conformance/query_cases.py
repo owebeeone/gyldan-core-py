@@ -70,6 +70,21 @@ class QueryCases:
         with pytest.raises(NotAcceptable, match="invalid_query_order"):
             root.find(concept_id, Condition.any_of(), order=(SortTerm("reference"),))
 
+    @pytest.mark.parametrize("descending,missing", [(1, "last"), (False, "middle")])
+    def test_ordered_query_rejects_unchecked_terms(self, storage_factory, descending, missing):
+        class UncheckedSortTerm(SortTerm):
+            def __post_init__(self):
+                pass
+
+        _, root, concept_id, _ = _world(storage_factory)
+        root.start_transaction()
+        root.get_instance(concept_id).define_property("rank", T.NUMBER, False)
+        root.commit()
+
+        term = UncheckedSortTerm("rank", descending, missing)
+        with pytest.raises(NotAcceptable, match="invalid_query_order"):
+            root.find(concept_id, Condition.all_of(), order=(term,))
+
     @pytest.mark.parametrize("seed", [28417, 97103])
     def test_random_queries_during_layered_transactions(self, storage_factory, seed):
         """Open transactions, merges, tombstones, frozen views and mixed values.
