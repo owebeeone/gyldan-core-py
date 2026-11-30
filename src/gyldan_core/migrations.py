@@ -5,7 +5,7 @@ import struct
 from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from hashlib import sha256
 from threading import local
@@ -102,6 +102,8 @@ class MigrationReadEvidence:
     step: str
     side: str
     digest: bytes
+    _private_ordered_keys: frozenset = field(default=frozenset(), repr=False, compare=False)
+    _detached_ordered_binding: bool = field(default=False, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -193,12 +195,14 @@ class MigrationOld(Protocol):
     def schema(self) -> MigrationSchemaSnapshot: ...
     def get(self, property: str, key: Key = None) -> PropertyValue | None: ...
     def keys(self, property: str) -> tuple[QueryKey, ...]: ...
+    def ordered_map_keys(self, property: str) -> tuple[QueryKey, ...]: ...
     def reference(self, target_uuid: str) -> "MigrationOld": ...
 
 
 class MigrationNew(MigrationOld, Protocol):
     def set(self, property: str, value: PropertyValue, key: Key = None) -> None: ...
     def remove(self, property: str, key: Key = None) -> None: ...
+    def set_map_replacement_member(self, property: str, value: PropertyValue, key: Key) -> None: ...
 
 
 class MigrationRunner(Protocol):
@@ -475,7 +479,8 @@ def proposal_digest(proposal: MigrationProposal) -> bytes:
 
 
 def read_digest(kind: str, payload) -> bytes:
-    return canonical_digest(["gyldan.migration.read.v1", kind, payload])
+    domain = "gyldan.migration.ordered_keys.v1" if kind == "ordered_keys" else "gyldan.migration.read.v1"
+    return canonical_digest([domain, kind, payload])
 
 
 def encode_read(row: MigrationReadEvidence) -> dict:

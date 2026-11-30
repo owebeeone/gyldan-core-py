@@ -95,6 +95,7 @@ class PropertyReading:
     reference: QueryMetadata | None = None
     entries: tuple[tuple[QueryKey, PropertyValue], ...] | None = None
     references: Mapping[QueryKey, QueryMetadata] | None = None
+    entry_order: str = "canonical"
 
 
 class ConceptBuilder(ABC):
@@ -160,6 +161,10 @@ class ConceptInstance(ABC):
         self, property_name: str, property_instance_id: Key, value: PropertyValue
     ) -> None: ...
     @abstractmethod
+    def move_map_entry_to_end(
+        self, property_name: str, key: Key, value: PropertyValue
+    ) -> None: ...
+    @abstractmethod
     def remove_property(self, property_name: str) -> None: ...
 
 
@@ -219,6 +224,7 @@ class Handle(ABC):
         *,
         cached: PropertyReading | None = None,
         entries: bool = False,
+        entry_order: str = "canonical",
         committed: bool = False,
     ) -> PropertyReading: ...
     @abstractmethod

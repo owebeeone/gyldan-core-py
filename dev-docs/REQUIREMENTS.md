@@ -344,7 +344,8 @@ counterpart of [gyldan-core](../../gyldan-core/dev-docs/REQUIREMENTS.md).
 - **PYC-43.** The public contract now includes keyed enumeration/removal,
   own-definition enumeration, runtime database identity, handle state,
   captured read snapshots, complete schema/instance descriptions and combined
-  value/default/view/reference-metadata readings. The exact signatures are in
+  value/default/view/reference-metadata readings, including a distinct map
+  insertion-order selector, and atomic map placement upsert. The exact signatures are in
   [OBJECT_LAYER_API.md](OBJECT_LAYER_API.md) and the package ABCs. Providers
   implement these calls; object consumers never inspect provider-private state.
 - **PYC-44.** `gyldan_core.query` owns the one Python query algebra mirroring

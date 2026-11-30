@@ -101,6 +101,16 @@ def test_nested_read_scan_and_assessment_goldens():
     assert (
         keys.hex() == "894999a70b90dbf7d07df17b66a8dbcc4cb16be143648e8588a4a21862830f66"
     )
+    ordered_entries = [
+        [encode_key("b"), ["layer", uid(1)], ["durable", uid(1), "8"]],
+        [encode_key("a"), ["step", uid(4)], ["provisional", "0" * 64, "1"]],
+    ]
+    assert read_digest("ordered_keys", [encode_definition(parts), ordered_entries]).hex() == (
+        "c56114b3bc51be73a2dea270802dfea80f5fd907702d7d68efe152c7a314e32e"
+    )
+    assert read_digest("ordered_keys", [encode_definition(parts), []]).hex() == (
+        "a8ee6f0dc5d59de15898e5d98ab5f9104c615ba7ea7952302cea9d7c85944cbe"
+    )
     first = MigrationReadEvidence(
         uid(1),
         v1,

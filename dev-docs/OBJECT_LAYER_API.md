@@ -13,10 +13,11 @@ the exact executable signatures; all runtime types remain standard-library only.
 | Instance | `get_own_property_definitions()` | Own definitions, separately from the existing inherited-definition call. |
 | Instance | `get_property_keys(name)` | Ordered tuple of tagged Query keys for present keyed entries; excludes the single slot. |
 | Instance | `remove_keyed_property(name, key)` | Transactional removal of one entry; no-key is refused. The existing scalar removal remains unchanged. |
+| Instance | `move_map_entry_to_end(name, key, value)` | Atomic validated value and placement upsert for a present map key. |
 | Handle | `snapshot(committed=False)` | Read-only capture, including pending state when requested; later edits/rollback cannot change it. `committed=True` captures the transaction's committed base. |
 | Handle | `describe_instance(id)` | Bound identity, actual concept and owning recursive class/schema graph, following PYC-42 metadata rules. |
 | Handle | `schema(concept_id)` | Committed class-schema graph; inside a transaction this uses its starting schema. Pending concept classes are unavailable. |
-| Handle | `reading(id, name, key=None, *, cached=None, entries=False, committed=False)` | One captured value/default/definition/view read, optionally with collection entries and cold-reference target metadata. |
+| Handle | `reading(id, name, key=None, *, cached=None, entries=False, entry_order="canonical", committed=False)` | One captured value/default/definition/view read with optional entries and reference metadata. `entry_order="insertion"` selects a map's effective order for an unkeyed request with `entries=True`. |
 
 `PropertyReading.value is None` means raw absence. Present null and null
 reference remain typed `PropertyValue` instances. Its definition supplies the
@@ -32,7 +33,7 @@ No arbitrary target data is fetched. A pending target class is explicitly
 unavailable, rather than substituted from another view.
 
 Passing a previous `PropertyReading` lets the provider validate freshness and
-return it unchanged when the view/selector/runtime identity still match. That
+return it unchanged when the view, selector, entry order and runtime identity match. That
 path reads no stored value. A changed-view miss returns fresh data and its view
 in the same public call: callers do not first call `get_version()`. Thus a scalar
 getter uses one public read at most, including a cold reference, and unchanged
