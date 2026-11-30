@@ -70,6 +70,81 @@ class QueryCases:
         with pytest.raises(NotAcceptable, match="invalid_query_order"):
             root.find(concept_id, Condition.any_of(), order=(SortTerm("reference"),))
 
+    def test_ordered_lists_compare_visible_entries_in_index_order(self, storage_factory):
+        _, root, concept_id, unset = _world(storage_factory)
+        root.start_transaction()
+        concept = root.get_instance(concept_id)
+        definition = concept.define_property("path", T.NUMBER, False)
+        root.get_instance(definition).set_property("shape", V("list", T.STRING))
+        root.commit()
+
+        root.start_transaction()
+        rows = []
+        for entries in (
+            ((0, 2), (1, 1)),
+            ((2, 10), (0, 1)),
+            ((0, 1),),
+            ((0, 1), (1, 2)),
+            ((0, 1.0), (4, 2.0)),
+            (),
+            ((0, 0), (1, math.nan)),
+        ):
+            identity = concept.create_instance()
+            row = root.get_instance(identity)
+            for key, number in entries:
+                row.set_keyed_property("path", key, V(number, T.NUMBER))
+            rows.append(identity)
+        root.commit()
+
+        def found(handle, term):
+            return [
+                row.get_instance_id()
+                for row in handle.find(concept_id, Condition.all_of(), order=(term,))
+            ]
+
+        missing = sorted([unset, *rows[5:]])
+        equal = sorted(rows[3:5])
+        ascending = [rows[2], *equal, rows[1], rows[0]]
+        assert found(root, SortTerm("path")) == ascending + missing
+        assert found(root, SortTerm("path", descending=True, missing="first")) == [
+            *missing, rows[0], rows[1], *equal, rows[2],
+        ]
+        fixed = root.at(root.get_version())
+        root.start_transaction()
+        root.get_instance(rows[2]).set_keyed_property("path", 0, V(5, T.NUMBER))
+        assert found(root, SortTerm("path")) == ascending[1:] + [rows[2]] + missing
+        assert found(fixed, SortTerm("path")) == ascending + missing
+        root.rollback()
+
+    @pytest.mark.parametrize(
+        "kind, entries",
+        [
+            (T.STRING, (("é",), ("a", "z"), ("a",))),
+            (T.BOOLEAN, ((True,), (False, True), (False,))),
+        ],
+    )
+    def test_ordered_lists_use_declared_element_type(self, storage_factory, kind, entries):
+        _, root, concept_id, unset = _world(storage_factory)
+        root.start_transaction()
+        concept = root.get_instance(concept_id)
+        definition = root.get_instance(concept.define_property("path", T.UNKNOWN, False))
+        definition.set_property("shape", V("list", T.STRING))
+        definition.set_property("element_type", V(kind.value, T.STRING))
+        root.commit()
+
+        root.start_transaction()
+        rows = []
+        for path in entries:
+            identity = concept.create_instance()
+            row = root.get_instance(identity)
+            for key, component in enumerate(path):
+                row.set_keyed_property("path", key, V(component, kind))
+            rows.append(identity)
+        root.commit()
+
+        found = root.find(concept_id, Condition.all_of(), order=(SortTerm("path"),))
+        assert [row.get_instance_id() for row in found] == [*reversed(rows), unset]
+
     @pytest.mark.parametrize("descending,missing", [(1, "last"), (False, "middle")])
     def test_ordered_query_rejects_unchecked_terms(self, storage_factory, descending, missing):
         class UncheckedSortTerm(SortTerm):
