@@ -90,6 +90,9 @@ handle.changed_properties(LayerChange(parent_uuid, number))
 
 `history` contains committed changes touching that instance in ascending local
 order. `last_change_number` raises `NotThere("change")` if this list is empty.
+The Shared Python provider makes an exception for the visible built-in
+`concept` and `property` records, returning `LayerChange(selected_layer_uuid, 0)`
+when the selected layer has no recorded changes for the record.
 `previous` returns the instance at the penultimate touch, or `None` if there are
 fewer than two touches. It is bound to a fixed handle for the selected layer,
 with the ancestry recorded by that historical publication. `iterator_for`
