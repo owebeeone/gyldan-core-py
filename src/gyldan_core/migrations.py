@@ -36,6 +36,8 @@ class MigrationMode(StrEnum):
 
 
 class ValidatorRetention(StrEnum):
+    """Validation policy for stored values. RETAIN_EXISTING is a deprecated opt-in."""
+
     RETAIN_EXISTING = "retain_existing"
     REQUIRE_REPAIR = "require_repair"
 
@@ -87,7 +89,7 @@ class MigrationProposal:
     depends_on: tuple[str, ...] = ()
     input_definitions: tuple[str, ...] = ()
     output_definitions: tuple[str, ...] = ()
-    validator_policy: ValidatorRetention = ValidatorRetention.RETAIN_EXISTING
+    validator_policy: ValidatorRetention = ValidatorRetention.REQUIRE_REPAIR
 
 
 @dataclass(frozen=True)

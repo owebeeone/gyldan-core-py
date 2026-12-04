@@ -361,7 +361,9 @@ counterpart of [gyldan-core](../../gyldan-core/dev-docs/REQUIREMENTS.md).
 - **PYC-46.** An idle handle configures an endpoint-scoped
   `MigrationRunner` or clears it with `None`. It accepts a normalized
   `MigrationProposal` and issues a `PreparedMigration` holding committed
-  read captures. `check_migrations(prepared, report)` assesses those
+  read captures. The proposal defaults to `ValidatorRetention.REQUIRE_REPAIR`.
+  The deprecated `ValidatorRetention.RETAIN_EXISTING` policy requires an
+  explicit selection. `check_migrations(prepared, report)` assesses those
   captures with immutable source and detached target views. Preparation
   and assessment create no transaction, model writes or journal records.
 - **PYC-47.** The provider delivers one `MigrationReportRow` per finding
