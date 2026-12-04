@@ -356,6 +356,8 @@ def encode_value(value: PropertyValue | None) -> list | None:
         return ["real", _binary64(payload)]
     if kind is PropertyType.BIGINT:
         return ["bigint", _decimal(payload)]
+    if kind is PropertyType.BYTES:
+        return ["bytes", payload.hex()]
     if kind is PropertyType.NULL:
         return ["null"]
     return [

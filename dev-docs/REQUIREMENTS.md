@@ -408,6 +408,7 @@ class HandleId:
 
 class PropertyType(Enum):
     STRING = "string"
+    BYTES = "bytes"              # immutable binary data
     NUMBER = "number"            # a 64-bit integer or a float
     BIGINT = "bigint"            # an integer of any size
     BOOLEAN = "boolean"
@@ -560,6 +561,7 @@ The Python value of each property type (PYC-20):
 | Property type | A value written is | A read returns |
 | --- | --- | --- |
 | `STRING` | a `str` | a `str` |
+| `BYTES` | `bytes` | `bytes` |
 | `NUMBER` | an `int` that fits 64 bits signed, or a `float`; never a `bool` | an `int` or a `float`, as it was written |
 | `BIGINT` | an `int` of any size; never a `bool` | an `int` |
 | `BOOLEAN` | a `bool` | a `bool` |

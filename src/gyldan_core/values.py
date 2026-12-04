@@ -23,6 +23,7 @@ def _validate_tree_layout(bplus_node_size: int, radix_node_size: int) -> None:
 
 class PropertyType(Enum):
     STRING = "string"
+    BYTES = "bytes"
     NUMBER = "number"
     BIGINT = "bigint"
     BOOLEAN = "boolean"
@@ -162,6 +163,7 @@ class PropertyValue:
         value, kind = self.value, self.property_type
         valid = (
             (kind is PropertyType.STRING and type(value) is str)
+            or (kind is PropertyType.BYTES and type(value) is bytes)
             or (
                 kind is PropertyType.NUMBER
                 and (

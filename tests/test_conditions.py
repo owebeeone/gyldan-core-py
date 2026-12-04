@@ -23,12 +23,21 @@ def test_negation_rejects_non_condition_operands(operand):
         Condition.negation(operand)
 
 
+@pytest.mark.parametrize("needle", [V("", T.STRING), V(b"", T.BYTES), V(b"\xff", T.BYTES)])
+def test_substring_retains_exactly_one_typed_needle(needle):
+    predicate = Predicate.substring(needle)
+    assert predicate.kind is Kind.SUBSTRING
+    assert predicate.values == (needle,)
+
+
 @pytest.mark.parametrize(
     "factory",
     [
         lambda: Look("x", LookKind.ENTRY),
         lambda: Look("x", LookKind.SINGLE, 1),
         lambda: Predicate(Kind.EQUAL),
+        lambda: Predicate(Kind.SUBSTRING),
+        lambda: Predicate.substring(V(1, T.NUMBER)),
         lambda: Predicate(Kind.EXISTS, (V(1, T.NUMBER),)),
         lambda: Predicate(Kind.RANGE, lower=Bound(V(None, T.CONCEPT_INSTANCE))),
         lambda: Predicate(

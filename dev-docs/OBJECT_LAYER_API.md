@@ -98,7 +98,7 @@ condition = Condition.leaf(
 ```
 
 The same types support single-value/any-entry/entry looks, equals/one-of/range/
-exists tests, owning bounds, all-of/any-of/negation, and inspection through
+exists/substring tests, owning bounds, all-of/any-of/negation, and inspection through
 `property`, `parts`, `look` and `test`. Enum values use the C++ operation names.
 The original Python `leaf(Look(property), test)` spelling still builds the same
 class; it is not a conversion through another AST. NaN literals, empty leaf
