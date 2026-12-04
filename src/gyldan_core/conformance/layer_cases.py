@@ -502,8 +502,39 @@ class LayerCases:
         with pytest.raises(NotThere, match="ambiguous_branch"):
             joined.history(instance, layer_uuid=root_id)
         assert joined.history(instance, path=[new.get_id(), root_id]) == root.history(instance)
-        assert joined not in list(new.iterator())
-        assert joined.get_id() in {handle.get_id() for handle in old.iterator()}
+        joined_uuid = joined.get_version().layers[0].handle_uuid
+        assert joined_uuid not in {h.get_version().layers[0].handle_uuid for h in new.iterator()}
+        assert joined_uuid in {h.get_version().layers[0].handle_uuid for h in old.iterator()}
+
+    @pytest.mark.parametrize("reference", [False, True])
+    def test_graph_advance_when_an_earlier_occurrence_admits_an_existing_write(
+        self, storage_factory, reference
+    ):
+        from gyldan_core import Version
+        from gyldan_core.graph import Ids, Rule, Selection, advance, evaluate_tracked
+
+        _, root, _, record = _world(storage_factory)
+        old_root = root.get_version()
+        q = root.create_handle(Mode.COW)
+        p = root.create_handle(Mode.OVERLAY)
+        child = root.create_handle(links=((root, Mode.OVERLAY), (q, Mode.OVERLAY), (p, Mode.OVERLAY)))
+        q.start_transaction()
+        q.get_instance(record).set_property("value", V(1, T.NUMBER))
+        q.commit()
+        root.start_transaction()
+        root.get_instance(record).set_property("value", V(2, T.NUMBER))
+        root.commit()
+        newer = child.get_version()
+        earlier = Version.compose(newer.layers[0], [(Mode.OVERLAY, old_root),
+            (Mode.OVERLAY, q.get_version()), (Mode.OVERLAY, p.get_version())])
+        selection = Selection((Rule("record", Ids((record,))),))
+        before = evaluate_tracked(child.at(earlier), selection, reference=reference)
+        after = evaluate_tracked(child.at(newer), selection, reference=reference)
+        assert before.result.records[record].values["value"] == V(1, T.NUMBER)
+        assert after.result.records[record].values["value"] == V(2, T.NUMBER)
+        moved = advance(child, before, newer)
+        assert moved.affected and moved.tracked.result == after.result
+        assert moved.delta.updated[record] == after.result.records[record]
 
     def test_derived_lookup_option_fallback_and_keyed_store_write(
         self, storage_factory

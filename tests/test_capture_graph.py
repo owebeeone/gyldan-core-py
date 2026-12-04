@@ -46,3 +46,23 @@ def test_path_projection_and_ambiguity():
     with pytest.raises(NotThere, match="unknown_branch"):
         child.ancestor(path=[root, frozen.layers[0].handle_uuid])
     assert child.ancestor(path=[]) == child
+
+
+def test_graph_changes_keep_distinct_occurrence_cutoffs():
+    from gyldan_core.graph import _layer_changes, _occurrence_ranges
+
+    def local(i, change):
+        return LayerChange(str(UUID(int=i)), change)
+
+    def capture(earlier):
+        left = Version.compose(local(2, 1), [(HandleEnum.OVERLAY, Version.compose(local(1, earlier)))])
+        right = Version.compose(local(3, 1), [(HandleEnum.COW, Version.compose(local(1, 5)))])
+        return Version.compose(local(4, 1), [(HandleEnum.OVERLAY, left), (HandleEnum.OVERLAY, right)])
+
+    before, after = capture(2), capture(3)
+    assert list(_layer_changes(before, after)) == [local(1, 3)]
+    assert _occurrence_ranges(before, after) is not None
+    # Coalescing the two root occurrences or rewinding a cutoff cannot use
+    # local writes alone to classify the effective-value change.
+    assert _occurrence_ranges(after, capture(5)) is None
+    assert _occurrence_ranges(after, before) is None

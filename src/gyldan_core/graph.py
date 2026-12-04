@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
 from typing import NamedTuple
+from uuid import UUID
 
 from .conditions import Condition, Test
 from .errors import MigrationFailed, NotAcceptable, NotThere
@@ -607,19 +608,46 @@ def evaluate_tracked(handle, selection, params=None, *, reference=False):
     return Tracked(selection, params, result, dependencies)
 
 
-def _layer_changes(from_version, to_version):
-    """Every (handle, change number) committed after `from_version` up to `to_version`."""
-    def highest(version):
-        result = {}
-        for layer in version.layers:
-            handle, change = layer.handle_uuid, layer.change_number
-            result[handle] = max(result.get(handle, -1), change)
-        return result
+def _occurrence_ranges(from_version, to_version):
+    """Monotone local ranges when the two captures have the same DAG shape.
 
-    start = highest(from_version)
-    for handle, end in highest(to_version).items():
-        for number in range(start.get(handle, -1) + 1, end + 1):
-            yield LayerChange(handle, number)
+    Canonical node indices identify occurrences only while that shape stays
+    fixed. Splitting or coalescing a shared subview, changing links, or moving
+    a cutoff backwards requires evaluating the new view in full.
+    """
+    before, after = from_version.graph.nodes, to_version.graph.nodes
+    if len(before) != len(after):
+        return None
+    ranges = []
+    for old, new in zip(before, after):
+        if (old.handle != new.handle or old.links != new.links
+                or old.change > new.change):
+            return None
+        ranges.append((str(UUID(bytes=new.handle)), old.change, new.change))
+    return ranges
+
+
+def _layer_changes(from_version, to_version):
+    """Writes newly admitted by each occurrence, deduplicated by local coordinate.
+
+    For captures whose occurrences cannot be paired, include both captures'
+    local histories conservatively. A slot set cannot describe precedence
+    changes on its own; `advance` evaluates those captures in full.
+    """
+    ranges = _occurrence_ranges(from_version, to_version)
+    if ranges is None:
+        ranges = [(layer.handle_uuid, -1, layer.change_number)
+                  for version in (from_version, to_version) for layer in version.layers]
+    intervals = {}
+    for handle, start, end in ranges:
+        if start < end:
+            intervals.setdefault(handle, []).append((start + 1, end))
+    for handle, spans in intervals.items():
+        emitted = -1
+        for start, end in sorted(spans):
+            for number in range(max(start, emitted + 1), end + 1):
+                yield LayerChange(handle, number)
+            emitted = max(emitted, end)
 
 
 def touched_slots(handle, from_version, to_version):
@@ -727,7 +755,9 @@ def advance(handle, tracked, to_version=None):
     and the delta is empty without evaluating the selection again. Otherwise
     the selection is evaluated at the new version and compared. Providers
     report every slot a commit writes (`changed_properties`) and every instance
-    it creates (`created_instances`).
+    it creates (`created_instances`). Captures whose occurrences cannot be
+    paired monotonically are evaluated in full, including changes to graph
+    sharing, parent links, precedence, and backwards cutoffs.
 
     A tracked result from a native provider is advanced natively: only the
     operator nodes and projections whose read sets the changes meet are
@@ -739,8 +769,9 @@ def advance(handle, tracked, to_version=None):
     hook = getattr(target, "_advance_graph", None)
     if tracked.native is not None and hook is not None:
         return _advance_native(hook, tracked, from_version)
-    slots, created = changes_between(handle, from_version, to_version)
-    if not _affects(target, tracked.dependencies, slots, created):
+    classified = _occurrence_ranges(from_version, to_version) is not None
+    slots, created = changes_between(handle, from_version, to_version) if classified else ((), ())
+    if classified and not _affects(target, tracked.dependencies, slots, created):
         moved = Tracked(
             tracked.selection, tracked.params,
             SelectionResult(to_version, tracked.result.records), tracked.dependencies,
