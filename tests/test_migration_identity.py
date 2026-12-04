@@ -53,6 +53,10 @@ def test_canonical_text_and_typed_scalar_identity():
         "8000000000000000",
     ]
     assert encode_value(PropertyValue(None, PropertyType.NULL)) == ["null"]
+    assert encode_value(PropertyValue(b"", PropertyType.BYTES)) == ["bytes", ""]
+    assert canonical_json(encode_value(PropertyValue(b"\x00\xff", PropertyType.BYTES))) == (
+        b'["bytes","00ff"]'
+    )
     assert encode_value(PropertyValue(None, PropertyType.CONCEPT_INSTANCE)) == [
         "reference",
         None,

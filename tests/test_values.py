@@ -36,6 +36,9 @@ def test_values_have_typed_content_identity():
         V(None, T.CONCEPT_INSTANCE),
         V(0.0, T.NUMBER),
         V(-0.0, T.NUMBER),
+        V(b"", T.BYTES),
+        V("", T.STRING),
+        V(b"\x00\xff", T.BYTES),
     )
     assert len(set(values)) == len(values)
     nan = struct.unpack(">d", bytes.fromhex("7ff8000000000001"))[0]
@@ -43,6 +46,8 @@ def test_values_have_typed_content_identity():
     assert V(nan, T.NUMBER) == V(nan, T.NUMBER)
     assert V(nan, T.NUMBER) != V(other, T.NUMBER)
     assert hash(V(nan, T.NUMBER)) == hash(V(nan, T.NUMBER))
+    assert V(b"\x00\xff", T.BYTES) == V(bytes((0, 255)), T.BYTES)
+    assert hash(V(b"\x00\xff", T.BYTES)) == hash(V(bytes((0, 255)), T.BYTES))
 
 
 @pytest.mark.parametrize(
@@ -52,6 +57,10 @@ def test_values_have_typed_content_identity():
         (1 << 63, T.NUMBER),
         (1, T.BOOLEAN),
         ([], T.STRING),
+        (b"", T.STRING),
+        ("", T.BYTES),
+        (bytearray(b"bytes"), T.BYTES),
+        (memoryview(b"bytes"), T.BYTES),
         ({}, T.UNKNOWN),
         (1, T.NULL),
         (False, T.BIGINT),

@@ -16,6 +16,58 @@ from .cases import _world
 
 
 class QueryCases:
+    def test_bytes_compare_and_find_substrings_without_conflating_text_or_missing(self, storage_factory):
+        _, root, concept_id, missing = _world(storage_factory)
+        root.start_transaction()
+        concept = root.get_instance(concept_id)
+        concept.define_property("blob", T.BYTES, False)
+        concept.define_property("default_blob", T.BYTES, False, V(b"\x00\xff", T.BYTES))
+        definition = root.get_instance(concept.define_property("parts", T.UNKNOWN, False))
+        definition.set_property("shape", V("list", T.STRING))
+        definition.set_property("element_type", V(T.BYTES.value, T.STRING))
+        parts = b"\x80\x00\xff"
+        rows = {}
+        for value in (b"\xff", b"", b"\x7f", b"\x80", parts):
+            identity = concept.create_instance()
+            row = root.get_instance(identity)
+            row.set_property("blob", V(value, T.BYTES))
+            rows[value] = identity
+        root.get_instance(rows[parts]).set_keyed_property("parts", 0, V(parts, T.BYTES))
+        root.get_instance(rows[parts]).set_property("value", V(parts, T.BYTES))
+        root.get_instance(rows[b"\x80"]).set_property("value", V("\x00ÿ", T.STRING))
+        root.commit()
+
+        def found(condition, *, order=()):
+            return [row.get_instance_id() for row in root.find(concept_id, condition, order=order)]
+
+        assert root.get_instance(missing).get_property("default_blob") == V(b"\x00\xff", T.BYTES)
+        assert found(Condition.leaf("blob", Predicate.equals(V(b"", T.BYTES)))) == [rows[b""]]
+        assert set(found(Condition.leaf("blob", Predicate.substring(V(b"", T.BYTES))))) == set(
+            rows.values()
+        )
+        assert found(Condition.leaf("blob", Predicate.substring(V(b"\x00\xff", T.BYTES)))) == [
+            rows[parts]
+        ]
+        suffix = Predicate.substring(V(b"\xff", T.BYTES))
+        assert found(Condition.leaf("parts", Look.entry(0), suffix)) == [rows[parts]]
+        assert found(Condition.leaf("value", Predicate.substring(V(b"\x00\xff", T.BYTES)))) == [
+            rows[parts]
+        ]
+        assert found(Condition.leaf("value", Predicate.substring(V("\x00ÿ", T.STRING)))) == [
+            rows[b"\x80"]
+        ]
+        assert found(
+            Condition.leaf("blob", Predicate.in_range(Bound(V(b"\x80", T.BYTES)))),
+            order=(SortTerm("blob"),),
+        ) == [rows[b"\x80"], rows[parts], rows[b"\xff"]]
+        assert found(Condition.all_of(), order=(SortTerm("blob"),)) == [
+            *(rows[value] for value in sorted(rows)), missing,
+        ]
+        with pytest.raises(NotAcceptable, match="invalid_condition"):
+            found(Condition.leaf("parts", Look.any_entry(), suffix))
+        with pytest.raises(NotAcceptable, match="wrong_value_kind"):
+            found(Condition.leaf("blob", Predicate.substring(V("text", T.STRING))))
+
     def test_ordered_queries_capture_values_and_break_ties_by_identity(self, storage_factory):
         _, root, concept_id, _ = _world(storage_factory)
         root.start_transaction()
@@ -120,6 +172,7 @@ class QueryCases:
         "kind, entries",
         [
             (T.STRING, (("é",), ("a", "z"), ("a",))),
+            (T.BYTES, ((b"\xff",), (b"\x80", b"\x00"), (b"\x80",))),
             (T.BOOLEAN, ((True,), (False, True), (False,))),
         ],
     )
