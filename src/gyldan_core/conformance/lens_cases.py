@@ -338,15 +338,11 @@ def reviewer_lens(graph, agent="agent_a"):
 
 
 def _version_text(version):
-    return ";".join(f"{layer.handle_uuid}:{layer.change_number}" for layer in version.layers)
+    return version.to_text()
 
 
 def _version_of(text):
-    layers = []
-    for part in text.split(";"):
-        handle_uuid, change = part.rsplit(":", 1)
-        layers.append(LayerChange(handle_uuid, int(change)))
-    return Version(tuple(layers))
+    return Version.from_text(text)
 
 
 class LensCases:

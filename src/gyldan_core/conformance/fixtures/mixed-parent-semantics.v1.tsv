@@ -1,0 +1,70 @@
+# Each case starts with root R, an existing record and its keyed numeric entries.
+# Named writes are publications. Commit all comma-separated assignments together.
+# A tilde denotes a removal or expected absence. Effective history is oldest first.
+case	shared-root-at-two-revisions
+write	r10	R	rate=10
+birth	B	R:cow
+write	b8	B	label=1
+write	r20	R	rate=20
+birth	A	R:cow,B:cow
+write	a3	A	label=2
+birth	C	B:cow,A:cow
+read	C	rate	20
+read	C	label	2
+read	B	rate	10
+read	B	label	1
+history	C	rate	r10,r20
+history	C	label	b8,a3
+
+case	tombstone-first-and-live-first
+write	r2	R	y=1,shared=1
+birth	C	R:cow
+write	c3	C	y=~
+birth	D	C:cow,R:overlay
+birth	E	R:overlay,C:cow
+write	d1	D	title=4
+write	r5	R	y=5,z=5
+pin	stable	D
+read	D	y	~
+read	D	z	5
+read	D	title	4
+read	E	y	5
+history	D	y	r2,c3
+history	D	z	r5
+history	D	shared	r2
+write	c4	C	y=9
+write	r6	R	z=6
+read	D	y	~
+read	stable	z	5
+read	D	z	6
+
+case	equal-value-rewrite
+write	r2	R	x=1
+birth	C	R:cow
+write	c3	C	x=2
+birth	D	R:overlay,C:cow
+read	D	x	2
+write	r5	R	x=1,z=5
+read	D	x	1
+
+case	three-inherited-candidates
+birth	P	R:overlay
+birth	Q	R:overlay
+write	p1	P	x=1
+write	q1	Q	x=2
+birth	C	P:cow
+write	c1	C	x=3
+birth	D	P:cow,Q:cow,C:cow
+read	D	x	2
+
+case	selected-merge-source-observation
+birth	B	R:cow
+write	b1	B	x=1,z=1
+birth	D	B:cow,R:overlay
+pin	early	D
+merge	r1	B	R	z
+read	D	x	1
+write	r2	R	x=3
+read	D	x	3
+read	early	x	1
+history	D	x	b1,r2

@@ -213,20 +213,6 @@ class LayerChange:
 
 
 @dataclass(frozen=True)
-class Version:
-    layers: tuple[LayerChange, ...]
-
-    def __post_init__(self):
-        if (
-            type(self.layers) is not tuple
-            or not self.layers
-            or any(not isinstance(x, LayerChange) for x in self.layers)
-            or len({x.handle_uuid for x in self.layers}) != len(self.layers)
-        ):
-            raise NotAcceptable("invalid_version")
-
-
-@dataclass(frozen=True)
 class TransactionOutcome:
     status: TransactionStatus
     change_number: int | None = None

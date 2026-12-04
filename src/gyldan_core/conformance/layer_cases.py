@@ -1,13 +1,335 @@
+from dataclasses import replace
+from pathlib import Path
+from uuid import uuid4
+
 import pytest
 
 from gyldan_core import HandleEnum as Mode
-from gyldan_core import LayerChange, NotAcceptable, NotAllowed, NotThere, PropertyKey
+from gyldan_core import LayerChange, NotAcceptable, NotAllowed, NotThere, PropertyKey, WriterBusy
+from gyldan_core import MigrationProposal, PropertyDescriptor, SchemaChanged
 from gyldan_core import PropertyType as T
 from gyldan_core import PropertyValue as V
 from gyldan_core.conformance.cases import _world
 
 
+def _semantic_cases():
+    cases = {}
+    path = Path(__file__).parent / "fixtures/mixed-parent-semantics.v1.tsv"
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        command, *args = line.split()
+        if command == "case":
+            commands = cases[args[0]] = []
+        else:
+            commands.append((command, args))
+    return cases
+
+
+def _detached_definition(root, kind, owner_name="Detached"):
+    root.start_transaction()
+    owner = root.get_concept("concept").get_concept_builder(owner_name).build()
+    definition = root.get_instance(owner).define_property("sample", kind, False)
+    root.get_instance(owner).remove_keyed_property("properties", "sample")
+    root.commit()
+    return definition
+
+
+def _assert_fallback_conflict(error, child, concept, receiver, ancestor):
+    assert error.reason == "migration_conflict"
+    diagnostic = str(error)
+    path = " -> ".join(layer.handle_uuid for layer in child.get_version().layers[:2])
+    assert path in diagnostic
+    assert f"concept {concept} property sample" in diagnostic
+    receiver_id, receiver_kind = receiver
+    ancestor_id, ancestor_kind = ancestor
+    assert f"Receiver definition {receiver_id} (type={receiver_kind.value}" in diagnostic
+    assert f"ancestor definition {ancestor_id} (type={ancestor_kind.value}" in diagnostic
+
+
+def _legacy_fallback_fixture(root):
+    child_definition = _detached_definition(root, T.NUMBER, "LegacyOverlayDefinition")
+    replacement = _detached_definition(root, T.STRING, "LegacyReplacement")
+    root.start_transaction()
+    concept = root.get_concept("concept").get_concept_builder("LegacySubject").build()
+    parent_definition = root.get_instance(concept).define_property("sample", T.NUMBER, False)
+    root.commit()
+    child = root.create_handle(Mode.OVERLAY)
+    return child, concept, parent_definition, child_definition, replacement
+
+
+def _assert_legacy_fallback_refusal_and_repair(root, child, concept, parent, local, replacement):
+    root.start_transaction()
+    root.get_instance(concept).define_property("unrelated", T.STRING, False)
+    root.commit()
+    root_version, child_version = root.get_version(), child.get_version()
+
+    root.start_transaction()
+    root.get_instance(concept).set_keyed_property("properties", "sample", V(replacement, T.CONCEPT_INSTANCE))
+    with pytest.raises(NotAcceptable) as refusal:
+        root.commit()
+    _assert_fallback_conflict(refusal.value, child, concept, (local, T.NUMBER), (replacement, T.STRING))
+    assert root.get_version() == root_version
+    assert child.get_version() == child_version
+    assert root.get_instance(concept).get_property_definition("sample").get_instance_id() == parent
+    assert child.get_instance(concept).get_property_definition("sample").get_instance_id() == local
+
+    root.start_transaction()
+    root.get_instance(concept).set_keyed_property("properties", "sample", V(local, T.CONCEPT_INSTANCE))
+    root.commit()
+    assert root.get_instance(concept).get_property_definition("sample").get_instance_id() == local
+    assert child.get_instance(concept).get_property_definition("sample").get_instance_id() == local
+
+
 class LayerCases:
+    @pytest.mark.parametrize("with_data", (False, True), ids=("no-op", "with-data"))
+    def test_dropped_scalar_edit_does_not_override_a_new_live_binding(self, storage_factory, with_data):
+        _, root, concept, record = _world(storage_factory)
+        definition = _detached_definition(root, T.NUMBER)
+        child = root.create_handle(Mode.OVERLAY)
+        before = child.get_version().layers[0].change_number
+        child.start_transaction()
+        child.get_instance(definition).set_property("property_type", V(T.NUMBER.value, T.STRING))
+        if with_data:
+            child.get_instance(record).set_property("value", V(7, T.NUMBER))
+
+        root.start_transaction()
+        root.get_instance(definition).set_property("property_type", V(T.STRING.value, T.STRING))
+        root.get_instance(concept).set_keyed_property("properties", "sample", V(definition, T.CONCEPT_INSTANCE))
+        root.commit()
+        assert child.commit() == before + int(with_data)
+        assert child.get_instance(definition).get_property("property_type") == V(T.STRING.value, T.STRING)
+        if with_data:
+            assert child.get_instance(record).get_property("value") == V(7, T.NUMBER)
+
+    def test_inherited_concept_conflict_reports_both_definitions(self, storage_factory):
+        _, root, base, _ = _world(storage_factory)
+        root.start_transaction()
+        builder = root.get_concept("concept").get_concept_builder("Derived")
+        builder.set_keyed_property("extends", base, V(base, T.CONCEPT_INSTANCE))
+        derived = builder.build()
+        root.commit()
+        child = root.create_handle(Mode.OVERLAY)
+        child.start_transaction()
+        local = child.get_instance(derived).define_property("sample", T.STRING, False)
+        child.commit()
+        root_version, child_version = root.get_version(), child.get_version()
+
+        root.start_transaction()
+        incoming = root.get_instance(base).define_property("sample", T.NUMBER, False)
+        with pytest.raises(NotAcceptable) as refusal:
+            root.commit()
+        _assert_fallback_conflict(refusal.value, child, derived, (local, T.STRING), (incoming, T.NUMBER))
+        assert root.get_version() == root_version
+        assert child.get_version() == child_version
+
+    def test_composed_inheritance_cycle_refuses_publication(self, storage_factory):
+        _, root, left, _ = _world(storage_factory)
+        root.start_transaction()
+        concepts = root.get_concept("concept")
+        shared = concepts.get_concept_builder("SharedBase").build()
+        builder = concepts.get_concept_builder("Peer")
+        builder.set_keyed_property("extends", shared, V(shared, T.CONCEPT_INSTANCE))
+        right = builder.build()
+        root.get_instance(left).set_keyed_property("extends", shared, V(shared, T.CONCEPT_INSTANCE))
+        root.commit()
+        child = root.create_handle(Mode.OVERLAY)
+        child.start_transaction()
+        child.get_instance(left).set_keyed_property("extends", right, V(right, T.CONCEPT_INSTANCE))
+        child.commit()
+        root_version, child_version = root.get_version(), child.get_version()
+
+        root.start_transaction()
+        root.get_instance(right).set_keyed_property("extends", left, V(left, T.CONCEPT_INSTANCE))
+        with pytest.raises(NotAcceptable, match="migration_conflict"):
+            root.commit()
+        assert root.get_version() == root_version
+        assert child.get_version() == child_version
+        assert root.at(root_version).schema(right)[right].parents == (shared,)
+        assert set(child.at(child_version).schema(left)[left].parents) == {right, shared}
+
+    def test_headed_fallback_conflict_precedes_protected_tail_refusal(self, storage_factory):
+        _, root, concept, _ = _world(storage_factory)
+        replacement = _detached_definition(root, T.STRING)
+        root.start_transaction()
+        root.install_migrations()
+        original = root.get_instance(concept).define_property("sample", T.NUMBER, False)
+        root.commit()
+        child = root.create_handle(Mode.OVERLAY)
+        descriptors = child.schema(concept)
+        subject = descriptors[concept]
+        added = PropertyDescriptor(str(uuid4()), "marker", T.STRING, False, None)
+        target = replace(subject, properties=(*subject.properties, added))
+        prepared = child.prepare_schema_change(MigrationProposal(concept, "add_marker", (target,)))
+        assessment = child.check_migrations(prepared, lambda _: True)
+        assert assessment.eligible
+        child.start_transaction()
+        child.stage_schema_change(child.transaction_info().attempt, prepared, assessment)
+        child.commit()
+        before = child.get_version()
+
+        child.start_transaction()
+        child.get_instance(concept).set_keyed_property("properties", "sample", V(replacement, T.CONCEPT_INSTANCE))
+        with pytest.raises(NotAcceptable) as refusal:
+            child.commit()
+        _assert_fallback_conflict(refusal.value, child, concept, (replacement, T.STRING), (original, T.NUMBER))
+        assert child.get_version() == before
+
+        child.start_transaction()
+        child.get_instance(concept).define_property("required_tail", T.STRING, True)
+        with pytest.raises(SchemaChanged):
+            child.commit()
+        assert child.get_version() == before
+
+    @pytest.mark.parametrize(
+        ("transitive", "receiver_type"),
+        [(False, T.STRING), (True, T.NUMBER)],
+    )
+    def test_ordinary_schema_refuses_incompatible_live_fallback(
+        self, storage_factory, transitive, receiver_type
+    ):
+        _, root, concept, record = _world(storage_factory)
+        child = root.create_handle(Mode.OVERLAY)
+        if transitive:
+            child = child.create_handle(Mode.OVERLAY)
+
+        child.start_transaction()
+        local = child.get_instance(concept).define_property("sample", receiver_type, False)
+        child.commit()
+        root_version, child_version = root.get_version(), child.get_version()
+        assert root_version.layers[0].change_number == 2
+        assert child_version.layers[0].change_number == 1
+        assert "sample" not in root.get_instance(concept).get_property_definitions()
+        with pytest.raises(NotThere):
+            child.get_instance(record).get_property("sample")
+
+        root.start_transaction()
+        incoming = root.get_instance(concept).define_property("sample", T.NUMBER, False)
+        with pytest.raises(NotAcceptable) as refusal:
+            root.commit()
+        assert refusal.value.reason == "migration_conflict"
+        diagnostic = str(refusal.value)
+        receiver_and_ancestor = child_version.layers[:2]
+        assert " -> ".join(layer.handle_uuid for layer in receiver_and_ancestor) in diagnostic
+        assert f"concept {concept} property sample" in diagnostic
+        assert f"Receiver definition {local} (type={receiver_type.value}" in diagnostic
+        assert f"ancestor definition {incoming} (type={T.NUMBER.value}" in diagnostic
+
+        assert not root.in_transaction()
+        assert root.get_version() == root_version
+        assert child.get_version() == child_version
+        with pytest.raises(NotThere):
+            root.at(3)
+        with pytest.raises(NotThere):
+            root.get_instance(incoming)
+        for handle in (child, child.at(child_version)):
+            definition = handle.get_instance(concept).get_property_definition("sample")
+            assert definition.get_instance_id() == local
+            with pytest.raises(NotThere):
+                handle.get_instance(record).get_property("sample")
+
+    def test_ordinary_schema_checks_live_ancestor_after_transaction_start(self, storage_factory):
+        _, root, concept, _ = _world(storage_factory)
+        child = root.create_handle(Mode.OVERLAY)
+        before = child.get_version()
+        child.start_transaction()
+        child.get_instance(concept).define_property("sample", T.STRING, False)
+
+        root.start_transaction()
+        incoming = root.get_instance(concept).define_property("sample", T.NUMBER, False)
+        root.commit()
+        assert child.get_version() == before
+        root_version = root.get_version()
+
+        with pytest.raises(NotAcceptable, match="migration_conflict"):
+            child.commit()
+        assert child.get_version().layers[0] == before.layers[0]
+        assert root.get_version() == root_version
+        definition = child.get_instance(concept).get_property_definition("sample")
+        assert definition.get_instance_id() == incoming
+        assert "sample" not in child.at(before).get_instance(concept).get_property_definitions()
+
+    def test_ordinary_schema_allows_different_frozen_binding(self, storage_factory):
+        _, root, concept, record = _world(storage_factory)
+        child = root.create_handle(Mode.COW)
+        child.start_transaction()
+        local = child.get_instance(concept).define_property("sample", T.STRING, False)
+        child.commit()
+        frozen = child.get_version()
+
+        root.start_transaction()
+        root.get_instance(concept).define_property("sample", T.NUMBER, False)
+        root.commit()
+        root.start_transaction()
+        root.get_instance(record).set_property("sample", V(7, T.NUMBER))
+        root.commit()
+
+        assert child.get_version() == frozen
+        definition = child.get_instance(concept).get_property_definition("sample")
+        assert definition.get_instance_id() == local
+        with pytest.raises(NotThere):
+            child.get_instance(record).get_property("sample")
+
+    @pytest.mark.parametrize("name,commands", _semantic_cases().items())
+    def test_mixed_parent_semantics(self, storage_factory, name, commands):
+        _, root, _, instance = _world(storage_factory)
+        handles = {"R": root}
+        events = {}
+        for action, args in commands:
+            if action == "birth":
+                child, specification = args
+                links = tuple((handles[parent], Mode(mode)) for parent, mode in
+                              (entry.split(":") for entry in specification.split(",")))
+                handles[child] = links[0][0].create_handle(links=links)
+            elif action == "pin":
+                alias, handle = args
+                source = handles[handle]
+                handles[alias] = source.at(source.get_version())
+            elif action == "write":
+                event, handle, assignments = args
+                source = handles[handle]
+                source.start_transaction()
+                record = source.get_instance(instance)
+                for assignment in assignments.split(","):
+                    key, value = assignment.split("=")
+                    if value == "~":
+                        record.remove_keyed_property("entries", key)
+                    else:
+                        record.set_keyed_property("entries", key, V(int(value), T.NUMBER))
+                change = source.commit()
+                events[event] = LayerChange(source.get_version().layers[0].handle_uuid, change)
+            elif action == "merge":
+                event, source, destination, key = args
+                change = handles[source].merge_to_parent(
+                    {PropertyKey(instance, "entries", key)}, parent=handles[destination]
+                )
+                events[event] = LayerChange(handles[destination].get_version().layers[0].handle_uuid, change)
+            elif action == "read":
+                handle, key, value = args
+                record = handles[handle].get_instance(instance)
+                keys = [k.value for k in record.get_property_keys("entries")]
+                if value == "~":
+                    assert key not in keys
+                    with pytest.raises(NotThere):
+                        record.get_keyed_property("entries", key)
+                else:
+                    assert key in keys
+                    assert record.get_keyed_property("entries", key) == V(int(value), T.NUMBER)
+            elif action == "history":
+                handle, key, expected = args
+                history = getattr(handles[handle], "property_history", None)
+                if history is None:
+                    continue
+                cursor = history(PropertyKey(instance, "entries", key))
+                newest_first = []
+                while (entry := cursor.current()) is not None:
+                    newest_first.append(entry.source)
+                    if not cursor.previous():
+                        break
+                assert newest_first[::-1] == [events[label] for label in expected.split(",")]
+            else:
+                raise ValueError(f"Unknown semantic fixture command {action!r}")
+
     def test_history_validation_and_transaction_version_cutoff(self, storage_factory):
         _, root, _, instance = _world(storage_factory)
         child = root.create_handle(Mode.OVERLAY)
@@ -18,7 +340,7 @@ class LayerCases:
         root.commit()
         from gyldan_core import Version
 
-        newer_parent = Version((start.layers[0], root.get_version().layers[0]))
+        newer_parent = Version.compose(start.layers[0], [(Mode.OVERLAY, root.get_version())])
         with pytest.raises(NotThere, match="version"):
             child.at(newer_parent)
         assert child.at(start).get_version() == start
@@ -65,7 +387,7 @@ class LayerCases:
         )
         with pytest.raises(NotThere, match="change"):
             fixed.changed_properties(LayerChange(child_uuid, 2))
-        with pytest.raises(NotThere, match="layer"):
+        with pytest.raises(NotThere, match="unknown_branch"):
             root.history(instance, layer_uuid=child_uuid)
         assert child.get_parent_ids() == (root_uuid,)
         assert root.get_parent_ids() == ()
@@ -159,7 +481,7 @@ class LayerCases:
         with pytest.raises(NotAllowed, match="fixed"):
             root.create_handle(Mode.OVERLAY, parents=(right.snapshot(),))
 
-    def test_divergent_frozen_ancestry_is_refused_instead_of_losing_a_version(
+    def test_divergent_frozen_ancestry_preserves_both_occurrences(
         self, storage_factory
     ):
         _, root, _, instance = _world(storage_factory)
@@ -168,8 +490,20 @@ class LayerCases:
         root.get_instance(instance).set_property("value", V(1, T.NUMBER))
         root.commit()
         new = root.create_handle(Mode.COW)
-        with pytest.raises(NotAcceptable, match="inconsistent_parent_versions"):
-            old.create_handle(Mode.OVERLAY, parents=(new,))
+        joined = old.create_handle(links=((old, Mode.OVERLAY), (new, Mode.COW)))
+        root_id = root.get_version().layers[0].handle_uuid
+        with pytest.raises(NotThere, match="ambiguous_branch") as refused:
+            joined.ancestor(root_id)
+        assert {b.path for b in refused.value.candidates} == {
+            (old.get_id(), root_id), (new.get_id(), root_id)
+        }
+        assert joined.ancestor(path=[new.get_id(), root_id]).get_version() == root.get_version()
+        assert joined.ancestor(path=[old.get_id(), root_id]).get_version() != root.get_version()
+        with pytest.raises(NotThere, match="ambiguous_branch"):
+            joined.history(instance, layer_uuid=root_id)
+        assert joined.history(instance, path=[new.get_id(), root_id]) == root.history(instance)
+        assert joined not in list(new.iterator())
+        assert joined.get_id() in {handle.get_id() for handle in old.iterator()}
 
     def test_derived_lookup_option_fallback_and_keyed_store_write(
         self, storage_factory

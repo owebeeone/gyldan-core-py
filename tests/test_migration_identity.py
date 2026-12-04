@@ -4,6 +4,7 @@ from hashlib import sha256
 import pytest
 from gyldan_core import (
     LayerChange,
+    HandleEnum,
     MigrationOutcome,
     MigrationReadEvidence,
     NotAcceptable,
@@ -18,6 +19,7 @@ from gyldan_core.migrations import (
     canonical_json,
     encode_definition,
     encode_key,
+    encode_topology,
     encode_value,
     parse_canonical_json,
     read_digest,
@@ -85,8 +87,8 @@ def test_reject_noncanonical_json(data):
 
 
 def test_nested_read_scan_and_assessment_goldens():
-    v1 = Version((LayerChange(uid(1), 1),))
-    v2 = Version((LayerChange(uid(2), 0), *v1.layers))
+    v1 = Version.compose(LayerChange(uid(1), 1))
+    v2 = Version.compose(LayerChange(uid(2), 0), [(HandleEnum.OVERLAY, v1)])
     missing = read_digest("slot", [None, None, None])
     assert (
         missing.hex()
@@ -139,7 +141,7 @@ def test_nested_read_scan_and_assessment_goldens():
     combined = read_set_digest((second, first, second))
     assert (
         combined.hex()
-        == "eef41ede059baab892514cd4c087fe7861d18270c2b7536c00d88e93ca609309"
+        == "65188fb23c128e4b35b2d19166fb98d0db9bc0ffc22673213ea96415b9a17151"
     )
     assert combined == read_set_digest((first, second))
     graph_digests = bytes.fromhex("e" * 64), bytes.fromhex("f" * 64)
@@ -159,11 +161,11 @@ def test_nested_read_scan_and_assessment_goldens():
     )
     assert (
         first_scan.hex()
-        == "b8a4856c0083226f13d2b0dda95576b8de92562a2f8898493fb65899e2570982"
+        == "8fc2ad3f28335b8d47a80d7898a272a80e238fbaf8bc3d13206eb0d94e839ea4"
     )
     assert (
         second_scan.hex()
-        == "10887748a31feb09fdf787110c77d698c9c7a283db08cfb774a0824774cb7df9"
+        == "3ec4c1d0fd0f3c60fb2d8a8a2c7e5417e0b23fe57da147ee670c267cd9607199"
     )
     assessment = assessment_digest(
         bytes.fromhex("a" * 64),
@@ -178,8 +180,24 @@ def test_nested_read_scan_and_assessment_goldens():
     )
     assert (
         assessment.hex()
-        == "a681fe4e7e397f0d0473ba252a7a431dc5ae3904edb68a7067f288b4a4faca87"
+        == "1d9bfb18ae302d33e84e4ebf3948534620c74cd2ebf941a2d9f190a6caf3b2cd"
     )
+
+
+def test_topology_pins_a_live_handle_once_and_keeps_every_frozen_occurrence():
+    old = Version.compose(LayerChange(uid(1), 2))
+    live = Version.compose(LayerChange(uid(1), 5))
+    cow = Version.compose(LayerChange(uid(2), 1), [(HandleEnum.COW, old)])
+    joined = Version.compose(LayerChange(uid(3), 0), [(HandleEnum.OVERLAY, live), (HandleEnum.COW, cow)])
+    pins = [(uid(3), False, joined), (uid(1), False, live)]
+    domain, rows = encode_topology(pins)
+    assert domain == "gyldan.migration.topology.v2"
+    assert [row["handle"] for row in rows] == [uid(1), uid(3)]
+    assert Version.from_text(rows[1]["version"]) == joined
+    with pytest.raises(NotAcceptable, match="Duplicate"):
+        encode_topology([*pins, (uid(1), False, old)])
+    with pytest.raises(NotAcceptable, match="Invalid topology pin"):
+        encode_topology([(uid(2), False, live)])
 
 
 def test_callback_guard_survives_synchronous_context_switch_and_expires():

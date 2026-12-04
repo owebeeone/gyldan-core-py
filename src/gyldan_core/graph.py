@@ -461,12 +461,13 @@ def _changes(view, identity, detail):
         return ()
     # Any write to the record moves its latest change.
     view.whole.add(identity)
-    found = []
-    for layer in view.handle.get_version().layers:
+    found = {}
+    for branch in view.handle.get_version()._branches(distinct=True):
         try:
-            found.append(view.handle.last_change_number(identity, layer_uuid=layer.handle_uuid))
+            change = view.handle.last_change_number(identity, path=branch.path)
         except NotThere:
             continue
+        found[change] = None
     return tuple(found)
 
 
@@ -608,11 +609,17 @@ def evaluate_tracked(handle, selection, params=None, *, reference=False):
 
 def _layer_changes(from_version, to_version):
     """Every (handle, change number) committed after `from_version` up to `to_version`."""
-    start = {layer.handle_uuid: layer.change_number for layer in from_version.layers}
-    for layer in to_version.layers:
-        first = start.get(layer.handle_uuid, -1) + 1
-        for number in range(first, layer.change_number + 1):
-            yield LayerChange(layer.handle_uuid, number)
+    def highest(version):
+        result = {}
+        for layer in version.layers:
+            handle, change = layer.handle_uuid, layer.change_number
+            result[handle] = max(result.get(handle, -1), change)
+        return result
+
+    start = highest(from_version)
+    for handle, end in highest(to_version).items():
+        for number in range(start.get(handle, -1) + 1, end + 1):
+            yield LayerChange(handle, number)
 
 
 def touched_slots(handle, from_version, to_version):

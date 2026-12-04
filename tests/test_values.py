@@ -93,15 +93,19 @@ def test_key_identity():
     ],
 )
 def test_error_catch_contract(error, base):
-    instance = error("named_reason")
+    if error is WriterBusy:
+        instance = error("named_reason", ID)
+        assert instance.unit == ID
+    else:
+        instance = error("named_reason")
     assert isinstance(instance, base)
     assert instance.reason == "named_reason"
 
 
 def test_outcomes_versions_and_unknown_error():
     pair = LayerChange(ID, 3)
-    assert Version((pair,)) == Version((LayerChange(ID, 3),))
-    assert hash(Version((pair,))) == hash(Version((pair,)))
+    assert Version.compose(pair) == Version.compose(LayerChange(ID, 3))
+    assert hash(Version.compose(pair)) == hash(Version.compose(pair))
     error = CommitOutcomeUnknown("uncertain", ID, str(UUID(int=2)))
     assert isinstance(error, OSError)
     assert error.handle_uuid == ID

@@ -13,13 +13,13 @@ from typing import Protocol
 
 from .errors import NotAcceptable, NotAllowed
 from .interfaces import ConceptDescriptor, PropertyDescriptor, QueryView
+from .version import Version
 from .values import (
     Key,
     PropertyKey,
     PropertyType,
     PropertyValue,
     QueryKey,
-    Version,
     _uuid,
 )
 
@@ -330,10 +330,8 @@ def _optional_uuid(value: str | None) -> str | None:
     return None if value is None else _uuid(value)
 
 
-def encode_version(version: Version) -> list:
-    return [
-        [layer.handle_uuid, _decimal(layer.change_number)] for layer in version.layers
-    ]
+def encode_version(version: Version) -> str:
+    return version.to_text()
 
 
 def encode_key(key: Key) -> list:
@@ -433,22 +431,16 @@ def encode_graph(
     ]
 
 
-def encode_topology(rows: Iterable[tuple[str, str | None, str, bool, Version]]) -> list:
-    return [
-        {
-            "handle": handle,
-            "parent": _optional_uuid(parent),
-            "mode": mode,
-            "closed": closed,
-            "version": encode_version(version),
-        }
-        for handle, (parent, mode, closed, version) in sorted(
-            _unique(
-                (_uuid(handle), (parent, mode, closed, version))
-                for handle, parent, mode, closed, version in rows
-            )
-        )
-    ]
+def encode_topology(rows: Iterable[tuple[str, bool, Version]]) -> list:
+    pins = []
+    for handle, (closed, version) in sorted(_unique(
+        (_uuid(handle), (closed, version)) for handle, closed, version in rows
+    )):
+        if (type(closed) is not bool or not isinstance(version, Version)
+                or version.layers[0].handle_uuid != handle):
+            raise NotAcceptable("invalid_migration", "Invalid topology pin")
+        pins.append({"closed": closed, "handle": handle, "version": version.to_text()})
+    return ["gyldan.migration.topology.v2", pins]
 
 
 def _ids(values: Iterable[str]) -> list[str]:
@@ -505,7 +497,7 @@ def encode_read(row: MigrationReadEvidence) -> dict:
 def read_set_digest(rows: Iterable[MigrationReadEvidence]) -> bytes:
     encoded = sorted({canonical_json(encode_read(row)) for row in rows})
     return sha256(
-        b'["gyldan.migration.read_set.v1",[' + b",".join(encoded) + b"]]"
+        b'["gyldan.migration.read_set.v2",[' + b",".join(encoded) + b"]]"
     ).digest()
 
 
@@ -532,7 +524,7 @@ def scan_digest(
 ) -> bytes:
     return canonical_digest(
         [
-            "gyldan.migration.scan.v1",
+            "gyldan.migration.scan.v2",
             _uuid(handle),
             encode_version(version),
             _hex(source_graph_digest),
