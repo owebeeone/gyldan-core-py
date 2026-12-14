@@ -81,6 +81,48 @@ def _assert_legacy_fallback_refusal_and_repair(root, child, concept, parent, loc
     assert child.get_instance(concept).get_property_definition("sample").get_instance_id() == local
 
 
+def _define(handle, concept, name, kind):
+    handle.start_transaction()
+    definition = handle.get_instance(concept).define_property(name, kind, False)
+    handle.commit()
+    return definition
+
+
+def _definition(handle, concept, name):
+    return handle.get_instance(concept).get_property_definition(name).get_instance_id()
+
+
+def _property(handle, concept, name):
+    return next(p for p in handle.schema(concept)[concept].properties if p.name == name)
+
+
+def _counted(root):
+    """A concept with a numeric `count` and no records, so only bindings are at stake."""
+    root.start_transaction()
+    concept = root.get_concept("concept").get_concept_builder("Counted").build()
+    definition = root.get_instance(concept).define_property("count", T.NUMBER, False)
+    root.commit()
+    return concept, definition
+
+
+def _retype_count(handle, concept, how="redefine"):
+    handle.start_transaction()
+    item = handle.get_instance(concept)
+    if how == "redefine":
+        item.define_property("count", T.STRING, False)
+    else:
+        item.get_property_definition("count").set_property("property_type", V(T.STRING.value, T.STRING))
+    handle.commit()
+
+
+def _refuse_conflict(operation, *handles):
+    before = [handle.get_version() for handle in handles]
+    with pytest.raises(NotAcceptable, match="migration_conflict"):
+        operation()
+    assert [handle.get_version() for handle in handles] == before
+    assert not any(handle.in_transaction() for handle in handles)
+
+
 class LayerCases:
     @pytest.mark.parametrize("with_data", (False, True), ids=("no-op", "with-data"))
     def test_dropped_scalar_edit_does_not_override_a_new_live_binding(self, storage_factory, with_data):
@@ -269,6 +311,174 @@ class LayerCases:
         assert definition.get_instance_id() == local
         with pytest.raises(NotThere):
             child.get_instance(record).get_property("sample")
+
+    @pytest.mark.parametrize("mode", list(Mode))
+    @pytest.mark.parametrize("selected", (False, True), ids=("full", "selected"))
+    def test_merge_carries_a_property_added_by_the_child(self, storage_factory, mode, selected):
+        _, root, concept, record = _world(storage_factory)
+        child = root.create_handle(mode)
+        added = _define(child, concept, "team", T.STRING)
+        own_layer = child.get_version().layers[0]
+        before = root.get_version().layers[0].change_number
+        assert "team" not in root.get_instance(concept).get_property_definitions()
+
+        if selected:
+            change = child.merge_to_parent({PropertyKey(concept, "properties", "team")})
+        else:
+            change = child.merge()
+        assert change == before + 1
+        assert child.get_version().layers[0] == own_layer
+        assert _definition(root, concept, "team") == added == _definition(child, concept, "team")
+
+        root.start_transaction()
+        root.get_instance(record).set_property("team", V("blue", T.STRING))
+        root.commit()
+        if mode is Mode.OVERLAY:
+            assert child.get_instance(record).get_property("team") == V("blue", T.STRING)
+        else:
+            with pytest.raises(NotThere):
+                child.get_instance(record).get_property("team")
+        child.start_transaction()
+        child.get_instance(record).set_property("team", V("green", T.STRING))
+        child.commit()
+        child.merge()
+        assert root.get_instance(record).get_property("team") == V("green", T.STRING)
+
+    @pytest.mark.parametrize("mode", list(Mode))
+    def test_merge_carries_an_added_property_through_two_parents(self, storage_factory, mode):
+        _, root, concept, _ = _world(storage_factory)
+        left, right = root.create_handle(Mode.OVERLAY), root.create_handle(Mode.OVERLAY)
+        combined = left.create_handle(mode, parents=(right,))
+        added = _define(combined, concept, "team", T.STRING)
+
+        def visible():
+            return [
+                "team" in handle.get_instance(concept).get_property_definitions()
+                for handle in (left, right, root)
+            ]
+
+        combined.merge(parent=left)
+        assert visible() == [True, False, False]
+        combined.merge(parent=right)
+        assert visible() == [True, True, False]
+        change = left.merge()
+        assert visible() == [True, True, True]
+        # The root already holds every effect the second parent would bring.
+        assert right.merge() == change
+        assert {_definition(handle, concept, "team") for handle in (root, left, right, combined)} == {added}
+
+    @pytest.mark.parametrize("sibling_mode", list(Mode))
+    def test_merge_refuses_a_second_definition_of_one_property(self, storage_factory, sibling_mode):
+        _, root, concept, _ = _world(storage_factory)
+        first, sibling = root.create_handle(Mode.OVERLAY), root.create_handle(sibling_mode)
+        mine = _define(first, concept, "team", T.STRING)
+        theirs = _define(sibling, concept, "team", T.STRING)
+        assert mine != theirs
+
+        if sibling_mode is Mode.OVERLAY:
+            # Either merge would give the other live overlay a competing fallback.
+            _refuse_conflict(first.merge, root, first, sibling)
+            _refuse_conflict(sibling.merge, root, first, sibling)
+            assert "team" not in root.get_instance(concept).get_property_definitions()
+        else:
+            first.merge()
+            _refuse_conflict(sibling.merge, root, first, sibling)
+            assert _definition(root, concept, "team") == mine
+        assert _definition(first, concept, "team") == mine
+        assert _definition(sibling, concept, "team") == theirs
+
+    @pytest.mark.parametrize("mode", list(Mode))
+    def test_merge_gives_the_parent_the_childs_definition(self, storage_factory, mode):
+        _, root, concept, _ = _world(storage_factory)
+        child = root.create_handle(mode)
+        added = _define(child, concept, "team", T.STRING)
+        if mode is Mode.OVERLAY:
+            _refuse_conflict(lambda: _define(root, concept, "team", T.STRING), root, child)
+        else:
+            # A frozen link lets the parent define its own, which the merge then overwrites.
+            assert _define(root, concept, "team", T.STRING) != added
+        child.merge()
+        assert _definition(root, concept, "team") == added
+
+    def test_second_parent_cannot_redefine_a_property_merged_to_the_first(self, storage_factory):
+        _, root, concept, _ = _world(storage_factory)
+        left, right = root.create_handle(Mode.OVERLAY), root.create_handle(Mode.OVERLAY)
+        combined = left.create_handle(Mode.OVERLAY, parents=(right,))
+        added = _define(combined, concept, "team", T.STRING)
+        combined.merge(parent=left)
+        _refuse_conflict(lambda: _define(right, concept, "team", T.STRING), root, left, right, combined)
+        left.merge()
+        assert _definition(right, concept, "team") == added
+
+    @pytest.mark.parametrize("mode", list(Mode))
+    @pytest.mark.parametrize("how", ("redefine", "edit-definition"))
+    def test_retyping_an_inherited_property_needs_a_frozen_link(self, storage_factory, mode, how):
+        _, root, _, _ = _world(storage_factory)
+        concept, original = _counted(root)
+        child = root.create_handle(mode)
+        if mode is Mode.OVERLAY:
+            _refuse_conflict(lambda: _retype_count(child, concept, how), root, child)
+            assert _property(child, concept, "count").property_type == T.NUMBER
+            return
+        _retype_count(child, concept, how)
+        assert _definition(child, concept, "count") == original
+        assert _property(root, concept, "count").property_type == T.NUMBER
+        child.merge()
+        assert _definition(root, concept, "count") == original
+        assert _property(root, concept, "count").property_type == T.STRING
+
+    @pytest.mark.parametrize("mode", list(Mode))
+    def test_merge_carries_a_required_flag_set_by_the_child(self, storage_factory, mode):
+        _, root, _, _ = _world(storage_factory)
+        concept, original = _counted(root)
+        child = root.create_handle(mode)
+        child.start_transaction()
+        definition = child.get_instance(concept).get_property_definition("count")
+        definition.set_property("required", V(True, T.BOOLEAN))
+        child.commit()
+        child.merge()
+        count = _property(root, concept, "count")
+        assert (count.identity, count.property_type, count.required) == (original, T.NUMBER, True)
+
+    @pytest.mark.parametrize("parent_mode", list(Mode))
+    @pytest.mark.parametrize("child_mode", list(Mode))
+    def test_retyped_property_merges_only_past_frozen_links(
+        self, storage_factory, parent_mode, child_mode
+    ):
+        _, root, _, _ = _world(storage_factory)
+        concept, _ = _counted(root)
+        parent = root.create_handle(parent_mode)
+        child = parent.create_handle(child_mode)
+        if child_mode is Mode.OVERLAY:
+            _refuse_conflict(lambda: _retype_count(child, concept), root, parent, child)
+            return
+        _retype_count(child, concept)
+        if parent_mode is Mode.OVERLAY:
+            # The parent would then disagree with the root it still reads through.
+            _refuse_conflict(child.merge, root, parent, child)
+            assert _property(parent, concept, "count").property_type == T.NUMBER
+            return
+        child.merge()
+        assert _property(parent, concept, "count").property_type == T.STRING
+        assert _property(root, concept, "count").property_type == T.NUMBER
+        parent.merge()
+        assert _property(root, concept, "count").property_type == T.STRING
+
+    @pytest.mark.parametrize("mode", list(Mode))
+    def test_retyped_property_cannot_merge_into_either_overlay_parent(self, storage_factory, mode):
+        _, root, _, _ = _world(storage_factory)
+        concept, _ = _counted(root)
+        left, right = root.create_handle(Mode.OVERLAY), root.create_handle(Mode.OVERLAY)
+        combined = left.create_handle(mode, parents=(right,))
+        handles = (root, left, right, combined)
+        if mode is Mode.OVERLAY:
+            _refuse_conflict(lambda: _retype_count(combined, concept), *handles)
+        else:
+            _retype_count(combined, concept)
+            for parent in (left, right):
+                _refuse_conflict(lambda parent=parent: combined.merge(parent=parent), *handles)
+        for handle in (root, left, right):
+            assert _property(handle, concept, "count").property_type == T.NUMBER
 
     @pytest.mark.parametrize("name,commands", _semantic_cases().items())
     def test_mixed_parent_semantics(self, storage_factory, name, commands):
