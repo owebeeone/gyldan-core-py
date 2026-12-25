@@ -7,6 +7,7 @@ import pytest
 
 from gyldan_core import (
     Bound, Condition, HandleEnum, Look, NotAcceptable, PropertyKey, QueryKey, SortTerm,
+    WriterBusy,
 )
 from gyldan_core import PropertyType as T
 from gyldan_core import PropertyValue as V
@@ -16,6 +17,9 @@ from .cases import _world
 
 
 class QueryCases:
+    # Set where a merge into a child also needs the root handle's writer.
+    merges_need_root_writer = False
+
     def test_bytes_compare_and_find_substrings_without_conflating_text_or_missing(self, storage_factory):
         _, root, concept_id, missing = _world(storage_factory)
         root.start_transaction()
@@ -387,13 +391,16 @@ class QueryCases:
 
             return Condition.leaf(name, look, predicate), evaluate
 
-        def publish(index, base, edits):
-            changed = {
+        def difference(base, edits):
+            return {
                 slot: value
                 for slot, value in edits.items()
                 if (absent if base.get(slot, deleted) is deleted else base[slot])
                 != (absent if value is deleted else value)
             }
+
+        def publish(index, base, edits):
+            changed = difference(base, edits)
             if changed:
                 versions[index] += 1
                 local[index].update(changed)
@@ -444,15 +451,20 @@ class QueryCases:
                 selected = touched[index] if full else {rng.choice(slots)}
                 source, base = committed(index), committed(parent)
                 edits = {slot: source.get(slot, deleted) for slot in selected}
-                expected_number = publish(parent, base, edits)
-                actual = (
-                    handle.merge()
-                    if full
-                    else handle.merge_to_parent(
-                        {PropertyKey(*slot) for slot in selected}
-                    )
-                )
-                assert actual == expected_number, (seed, step, "merge")
+
+                def merge():
+                    if full:
+                        return handle.merge()
+                    return handle.merge_to_parent({PropertyKey(*slot) for slot in selected})
+
+                if self.merges_need_root_writer and parent and 0 in active and difference(base, edits):
+                    before = handles[parent].get_version()
+                    with pytest.raises(WriterBusy) as refusal:
+                        merge()
+                    assert refusal.value.unit == handles[0].get_id()
+                    assert handles[parent].get_version() == before
+                else:
+                    assert merge() == publish(parent, base, edits), (seed, step, "merge")
             else:
                 handle.start_transaction()
                 active[index] = committed(index), {}
